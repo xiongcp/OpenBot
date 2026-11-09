@@ -44,6 +44,10 @@ async def _sse_data(response: Any) -> AsyncIterator[dict[str, Any] | None]:
 
 
 class OpenAITransport:
+    """Legacy OB-092 component fault harness only (G5); forbidden in production AgentRuntime."""
+
+    LEGACY_COMPONENT_CONTRACT_ONLY: bool = True
+
     def __init__(self, endpoint: str, model: str, api_key: str, budget: RequestBudget):
         route = urlsplit(endpoint)
         if (

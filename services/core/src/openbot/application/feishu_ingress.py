@@ -314,3 +314,107 @@ class FeishuIngress:
                 except RequestConflict:
                     pass
             return receipt
+
+    def callback(
+        self,
+        raw: str | bytes,
+        *,
+        preview_fn: Any = None,
+    ) -> dict[str, Any]:
+        doc = strict_json(raw)
+        str_fields = {
+            "event_id",
+            "tenant_key",
+            "app_id",
+            "open_id",
+            "chat_id",
+            "approval_id",
+            "expected_binding_hash",
+            "decision",
+            "nonce",
+        }
+        all_fields = str_fields | {"expected_version"}
+        if (
+            not isinstance(doc, dict)
+            or set(doc) != all_fields
+            or type(doc.get("expected_version")) is not int
+            or doc["expected_version"] < 1
+            or any(
+                type(doc[k]) is not str or not doc[k].strip() or len(doc[k]) > 256
+                for k in str_fields
+            )
+            or doc["decision"] not in {"APPROVE", "DENY"}
+        ):
+            raise ValueError("FEISHU_CALLBACK_INVALID")
+        with self._lock:
+            self.state.writer.read(lambda db: self._admit(db, doc, paired=True))
+            approval_id = str(doc["approval_id"])
+            decision = str(doc["decision"])
+
+            def _check_task(db: sqlite3.Connection) -> tuple[str, str, int]:
+                row = db.execute(
+                    "SELECT o.task_id, t.state, t.cancel_revision FROM approvals a "
+                    "JOIN operations o ON o.operation_id=a.operation_id "
+                    "JOIN tasks t ON t.task_id=o.task_id WHERE a.approval_id=?",
+                    (approval_id,),
+                ).fetchone()
+                if not row:
+                    raise PermissionError("FEISHU_APPROVAL_NOT_FOUND")
+                return str(row[0]), str(row[1]), int(row[2])
+
+            task_id, task_state, cancel_rev = self.state.writer.read(_check_task)
+            if task_state in {"CANCELLED", "FAILED", "SUCCEEDED"} or cancel_rev > 0:
+                raise PermissionError("FEISHU_APPROVAL_TASK_CANCELLED")
+
+            if decision == "APPROVE" and preview_fn is not None:
+                prev = preview_fn(approval_id)
+                if (
+                    prev.get("data_class") in {"SENSITIVE", "SECRET"}
+                    or prev.get("truncated") is True
+                ):
+                    raise PermissionError("FEISHU_REQUIRE_LOCAL_APPROVAL")
+                reason = prev.get("unapprovable_reason")
+                if reason in {"DIFF_TRUNCATED", "BINARY_FILE"}:
+                    raise PermissionError("FEISHU_REQUIRE_LOCAL_APPROVAL")
+                if prev.get("precondition_drift") is True or reason == "PRECONDITION_DRIFT":
+                    raise PermissionError("FEISHU_PRECONDITION_DRIFT")
+                if not prev.get("approvable", True):
+                    raise PermissionError("FEISHU_APPROVAL_UNAPPROVABLE")
+
+            from openbot.policy.approvals import ApprovalService
+
+            approvals = ApprovalService(
+                self.state.writer,
+                self.runtime.operations._challenges,
+                self.runtime.registry,
+            )
+            decide_body = canonicalize(
+                {
+                    "expected_version": int(doc["expected_version"]),
+                    "expected_binding_hash": str(doc["expected_binding_hash"]),
+                    "decision": decision,
+                    "nonce": str(doc["nonce"]),
+                }
+            )
+            decided = dict(
+                strict_json(
+                    approvals.decide(
+                        self.state.context,
+                        approval_id,
+                        decide_body,
+                        f"feishu-cb:{doc['event_id']}",
+                        int(time.monotonic() * 1000) + 5000,
+                    )
+                )
+            )
+            if (
+                decision == "APPROVE"
+                and decided.get("operation_state") == "READY"
+                and self.runtime.model_factory is not None
+                and self.runtime.health().get("active_task_id") != task_id
+            ):
+                try:
+                    self.runtime.start(task_id)
+                except Exception:
+                    pass
+            return decided

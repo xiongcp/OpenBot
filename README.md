@@ -1,3 +1,14 @@
+# 当前 GA 实施状态（2026-11-06）
+
+目标为 macOS 15+ Apple Silicon。默认 managed Chromium + Playwright，并支持 system Chrome；均使用 OpenBot 专用 Profile，不读取个人 Chrome 登录数据。Python/venv/依赖由安装器在 .app 外管理，普通用户无需开发环境。策略允许且范围内的只读免人工审批；写/执行/浏览器潜在副作用逐操作审批；密钥由设置专用安全通道配置。
+
+当前有工作区/模型/Broker/MCP 演示与 Tauri 基础视图接线；完整持久恢复、设置密钥通道、真实浏览器双模式隔离、飞书闭环和签名安装仍待验收。当前状态 **NOT_QUALIFIED**，详见 [生成的能力状态](docs/project-status.md)、[接线审计](docs/capability-audit.json) 与 [GA 本地证据](docs/evidence/ga-2026-11-06.md)。模块、合成测试与原生发行资格分别记录。
+
+OB-001–096、V1-001–084 原编号与历史状态保留；GA 使用 A–L/BR 依赖卡。下方原设计包与 11-05 检查点描述保留为历史，不代表当前 GA 完成状态；AX、记忆、定时及其他平台为 GA 后范围。
+
+---
+## 历史设计与交接材料（保留原文）
+
 # OpenBot 工程设计与开发交接包
 
 [中文](README.md) | [English](README.en.md)

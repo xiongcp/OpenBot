@@ -18,10 +18,13 @@ from openbot.domain.providers import (
 from openbot.domain.tools import ToolManifest
 from openbot.policy.egress import EgressGuard, EgressRequest
 from openbot.policy.secrets.broker import SecretBroker
+from openbot.providers.circuit_breaker import AdaptiveCircuitBreaker
 from openbot.providers.openai import ProviderFailure
 
 FORBIDDEN_ANTHROPIC_HELPERS = frozenset({"beta.messages.tool_runner", "messages.run_tools"})
-ALLOWED_ANTHROPIC_FIELDS = frozenset({"model", "messages", "max_tokens", "stream", "tools"})
+ALLOWED_ANTHROPIC_FIELDS = frozenset(
+    {"model", "messages", "max_tokens", "stream", "tools", "system"}
+)
 
 
 class AnthropicStreamTransportPort(Protocol):
@@ -48,6 +51,7 @@ class AnthropicMessagesStreamingAdapter:
         transport: AnthropicStreamTransportPort,
         task_network_mode: str = "CONNECTED",
         data_class: str = "WORKSPACE",
+        circuit_breaker: AdaptiveCircuitBreaker | None = None,
     ) -> None:
         # Enforce compartment isolation: must be keychain:provider:anthropic:*
         secret_broker.resolve_for_model_provider(secret_ref, "anthropic")
@@ -61,7 +65,22 @@ class AnthropicMessagesStreamingAdapter:
         self._transport = transport
         self._task_mode = task_network_mode
         self._data_class = data_class
+        self._breaker = circuit_breaker
         self._cancelled: set[str] = set()
+
+    def capabilities(self) -> frozenset[str]:
+        return frozenset({"text_stream", "function_proposals"})
+
+    def breaker_health(self) -> dict[str, Any]:
+        if self._breaker is None:
+            return {"state": "CLOSED", "consecutive_failures": 0}
+        snap = self._breaker.snapshot()
+        return {
+            "surface_id": snap.surface_id,
+            "state": snap.state,
+            "consecutive_failures": snap.consecutive_failures,
+            "reopen_not_before_ms": snap.reopen_not_before_ms,
+        }
 
     def _build_payload(self, request: ModelRequest) -> dict[str, Any]:
         messages: list[dict[str, Any]] = []
@@ -101,6 +120,8 @@ class AnthropicMessagesStreamingAdapter:
             "max_tokens": 1024,
             "stream": True,
         }
+        if request.system:
+            payload["system"] = request.system
         if self._manifests:
             payload["tools"] = [
                 {
@@ -116,6 +137,12 @@ class AnthropicMessagesStreamingAdapter:
     async def generate(self, request: ModelRequest) -> ModelResponse:
         if request.model != self._model or request.request_id in self._cancelled:
             raise ProviderFailure("Anthropic request cancelled or model mismatch")
+        now_ms = int(time.monotonic() * 1000)
+        if self._breaker is not None:
+            try:
+                self._breaker.allow_request(now_ms=now_ms)
+            except PermissionError as exc:
+                raise ProviderFailure(str(exc)) from exc
         rem_s = (request.deadline_monotonic_ms - time.monotonic() * 1000.0) / 1000.0
         if rem_s <= 0:
             raise ProviderFailure("Anthropic request deadline expired")
@@ -141,6 +168,7 @@ class AnthropicMessagesStreamingAdapter:
                 tool_slots: dict[int, dict[str, str]] = {}
                 input_tokens: int | None = None
                 output_tokens: int | None = None
+                cached_tokens = 0
                 stopped = False
                 for ev in events:
                     if request.request_id in self._cancelled:
@@ -150,6 +178,8 @@ class AnthropicMessagesStreamingAdapter:
                         usage = dict(ev.get("message", {}).get("usage", {}))
                         if "input_tokens" in usage:
                             input_tokens = int(usage["input_tokens"])
+                        if "cache_read_input_tokens" in usage:
+                            cached_tokens = max(0, int(usage["cache_read_input_tokens"]))
                     elif ev_type == "content_block_start":
                         idx = int(ev.get("index", 0))
                         cb = dict(ev.get("content_block", {}))
@@ -189,18 +219,25 @@ class AnthropicMessagesStreamingAdapter:
                     blocks.append(accept_model_call(env, self._manifests[t_name], slot["id"]))
                 if input_tokens is not None and output_tokens is not None:
                     self._budget.settle(attempt_ref, input_tokens, output_tokens)
+                    if cached_tokens > 0 and hasattr(self._budget, "record_cached_tokens"):
+                        self._budget.record_cached_tokens(attempt_ref, cached_tokens)
                     settled = True
                 else:
                     self._budget.unknown(attempt_ref)
+                if self._breaker is not None:
+                    self._breaker.record_success()
                 return ModelResponse(
                     tuple(blocks),
                     input_tokens,
                     output_tokens,
                     not settled,
+                    cached_tokens=cached_tokens,
                 )
         except Exception as exc:
             if not settled:
                 self._budget.unknown(attempt_ref)
+            if self._breaker is not None:
+                self._breaker.record_failure(now_ms=int(time.monotonic() * 1000))
             if isinstance(exc, ProviderFailure):
                 raise
             raise ProviderFailure("Anthropic generation failed; usage UNKNOWN") from exc

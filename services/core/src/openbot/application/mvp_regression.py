@@ -12,13 +12,15 @@ from openbot_feishu.e2e_harness import FeishuM2EndToEndHarness
 from openbot.application.skills import ReadOnlySkillLoader, SkillManifestSpec
 from openbot.application.vertical_slice import M1VerticalSliceHarness
 from openbot.domain.providers import ModelRequest, Text
+from openbot.policy.egress import EgressGuard
 from openbot.providers.ollama import (
     LocalModelEndpointAttestation,
     OllamaHttpTransport,
     OllamaLocalProviderAdapter,
     OllamaRawResponse,
 )
-from openbot.providers.openai import OpenAITransport
+from openbot.providers.openai_compatible import OpenAICompatibleAdapter
+from openbot.providers.stream_transport import SdkSSETransport
 from openbot.tools.browser.verifier import BrowserOutcomeRegressionHarness
 from openbot.tools.mcp.fault_harness import McpFaultAndMaliciousHarness
 
@@ -117,11 +119,23 @@ class MvpCapabilityRegressionSuite:
                     budget = _InMemoryRequestBudget(total_units=100_000)
 
                     async def _call_cloud() -> Any:
-                        tr = OpenAITransport(
-                            cloud_config["endpoint"],
-                            cloud_config["model"],
-                            cloud_config["api_key"],
-                            budget,
+                        from urllib.parse import urlsplit
+
+                        host = urlsplit(cloud_config["endpoint"]).hostname or "api.openai.com"
+                        tr = OpenAICompatibleAdapter(
+                            endpoint=cloud_config["endpoint"],
+                            model=cloud_config["model"],
+                            egress_guard=EgressGuard(
+                                profile_network_mode="CONNECTED",
+                                profile_allowed_domains=frozenset({host}),
+                                workspace_allowed_domains=frozenset({host}),
+                            ),
+                            budget=budget,
+                            manifests={},
+                            stream_transport=SdkSSETransport(
+                                endpoint=cloud_config["endpoint"],
+                                api_key=cloud_config["api_key"],
+                            ),
                         )
                         try:
                             return await tr.generate(

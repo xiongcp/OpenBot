@@ -25,6 +25,7 @@ _VALID_SINKS = frozenset(
         "exception",
         "http_header",
         "ui_event",
+        "channel_message",
         "artifact",
         "diagnostic",
         "model_input",
@@ -126,6 +127,10 @@ class RedactionPipeline:
 
     def __init__(self, *, registered_secrets: tuple[str, ...] = ()) -> None:
         self._secrets = tuple(s for s in registered_secrets if s)
+
+    def register_secret(self, secret: str) -> None:
+        if secret and secret not in self._secrets:
+            self._secrets = (*self._secrets, secret)
 
     def contract(self) -> RedactionContract:
         probe = StreamingSecretRedactor(registered_secrets=self._secrets)

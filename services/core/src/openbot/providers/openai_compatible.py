@@ -25,6 +25,8 @@ from openbot.domain.providers import (
 )
 from openbot.domain.tools import ToolManifest
 from openbot.policy.egress import EgressGuard, EgressRequest
+from openbot.policy.secrets.broker import SecretBroker
+from openbot.providers.circuit_breaker import AdaptiveCircuitBreaker
 from openbot.providers.openai import ProviderFailure, _sse_data
 
 ALLOWED_OPENAI_SDK_METHODS = frozenset({"chat.completions.with_streaming_response.create"})
@@ -38,6 +40,8 @@ FORBIDDEN_SDK_HELPERS = frozenset(
 )
 # ADR-0014: per-request output bound; reservation covers the full serialized request plus this.
 MAX_COMPLETION_TOKENS = 64_000
+UNKNOWN_MODEL_RESTRICTED_CONTEXT_TOKENS = 32_768
+UNKNOWN_MODEL_RESTRICTED_OUTPUT_TOKENS = 4_096
 ALLOWED_OPENAI_REQUEST_FIELDS = frozenset(
     {
         "model",
@@ -50,6 +54,106 @@ ALLOWED_OPENAI_REQUEST_FIELDS = frozenset(
         "temperature",
     }
 )
+
+
+@dataclass(frozen=True, slots=True)
+class ModelWindowLimits:
+    model: str
+    context_window_tokens: int
+    max_output_tokens: int
+    known_model: bool
+    restricted_unknown_fallback: bool = False
+
+
+MODEL_WINDOW_LIMITS: dict[str, ModelWindowLimits] = {
+    "gpt-5.5": ModelWindowLimits(
+        model="gpt-5.5",
+        context_window_tokens=128_000,
+        max_output_tokens=64_000,
+        known_model=True,
+    ),
+    "gpt-5": ModelWindowLimits(
+        model="gpt-5",
+        context_window_tokens=128_000,
+        max_output_tokens=64_000,
+        known_model=True,
+    ),
+    "gpt-4o": ModelWindowLimits(
+        model="gpt-4o",
+        context_window_tokens=128_000,
+        max_output_tokens=16_384,
+        known_model=True,
+    ),
+    "gpt-4.1": ModelWindowLimits(
+        model="gpt-4.1",
+        context_window_tokens=128_000,
+        max_output_tokens=32_768,
+        known_model=True,
+    ),
+    "gpt-6-luna": ModelWindowLimits(
+        model="gpt-6-luna",
+        context_window_tokens=128_000,
+        max_output_tokens=4_096,
+        known_model=True,
+    ),
+    "claude-3-7-sonnet-20250219": ModelWindowLimits(
+        model="claude-3-7-sonnet-20250219",
+        context_window_tokens=200_000,
+        max_output_tokens=8_192,
+        known_model=True,
+    ),
+    "claude-3-5-sonnet-20241022": ModelWindowLimits(
+        model="claude-3-5-sonnet-20241022",
+        context_window_tokens=200_000,
+        max_output_tokens=8_192,
+        known_model=True,
+    ),
+}
+
+
+def resolve_model_window_limits(
+    model: str,
+    *,
+    configured_context_window: int | None = None,
+    configured_max_output: int | None = None,
+) -> ModelWindowLimits:
+    """Resolve context window and max output limits; restrict unknown models safely."""
+    if configured_context_window is not None or configured_max_output is not None:
+        base = MODEL_WINDOW_LIMITS.get(model)
+        ctx = (
+            configured_context_window
+            if configured_context_window is not None
+            else (
+                base.context_window_tokens
+                if base is not None
+                else UNKNOWN_MODEL_RESTRICTED_CONTEXT_TOKENS
+            )
+        )
+        out = (
+            configured_max_output
+            if configured_max_output is not None
+            else (
+                base.max_output_tokens
+                if base is not None
+                else UNKNOWN_MODEL_RESTRICTED_OUTPUT_TOKENS
+            )
+        )
+        return ModelWindowLimits(
+            model=model,
+            context_window_tokens=max(256, int(ctx)),
+            max_output_tokens=max(64, min(MAX_COMPLETION_TOKENS, int(out))),
+            known_model=base is not None,
+            restricted_unknown_fallback=base is None and configured_context_window is None,
+        )
+    if model in MODEL_WINDOW_LIMITS:
+        return MODEL_WINDOW_LIMITS[model]
+    return ModelWindowLimits(
+        model=model,
+        context_window_tokens=UNKNOWN_MODEL_RESTRICTED_CONTEXT_TOKENS,
+        max_output_tokens=UNKNOWN_MODEL_RESTRICTED_OUTPUT_TOKENS,
+        known_model=False,
+        restricted_unknown_fallback=True,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,11 +218,19 @@ class OpenAICompatibleAdapter:
         data_class: str = "WORKSPACE",
         max_gateway_retries: int = 0,
         retry_backoff_ms: int = 100,
+        secret_ref: str | None = None,
+        secret_broker: SecretBroker | None = None,
+        circuit_breaker: AdaptiveCircuitBreaker | None = None,
+        context_window_tokens: int | None = None,
+        max_output_tokens: int | None = None,
+        enforce_window_limits: bool = False,
     ) -> None:
         if capability_profile not in PROVIDER_CAPABILITY_MATRIX:
             raise ValueError(f"Unknown capability_profile: {capability_profile}")
         if max_gateway_retries < 0 or retry_backoff_ms < 0:
             raise ValueError("Invalid gateway retry configuration")
+        if secret_ref is not None and secret_broker is not None:
+            secret_broker.resolve_for_model_provider(secret_ref, "openai")
         self._endpoint = endpoint
         self._model = model
         self._egress = egress_guard
@@ -130,9 +242,42 @@ class OpenAICompatibleAdapter:
         self._data_class = data_class
         self._max_retries = max_gateway_retries
         self._backoff_ms = retry_backoff_ms
+        self._secret_ref = secret_ref
+        self._secret_broker = secret_broker
+        self._breaker = circuit_breaker
+        self._window_limits = resolve_model_window_limits(
+            model,
+            configured_context_window=context_window_tokens,
+            configured_max_output=max_output_tokens,
+        )
+        self._enforce_window = (
+            enforce_window_limits
+            or context_window_tokens is not None
+            or max_output_tokens is not None
+        )
+        self._max_completion_tokens = (
+            self._window_limits.max_output_tokens
+            if (self._enforce_window or model in MODEL_WINDOW_LIMITS)
+            else MAX_COMPLETION_TOKENS
+        )
         self._cancelled: set[str] = set()
         self._inflight: dict[str, asyncio.Task[Any]] = {}
         self._closed = False
+
+    @property
+    def window_limits(self) -> ModelWindowLimits:
+        return self._window_limits
+
+    def breaker_health(self) -> dict[str, Any]:
+        if self._breaker is None:
+            return {"state": "CLOSED", "consecutive_failures": 0}
+        snap = self._breaker.snapshot()
+        return {
+            "surface_id": snap.surface_id,
+            "state": snap.state,
+            "consecutive_failures": snap.consecutive_failures,
+            "reopen_not_before_ms": snap.reopen_not_before_ms,
+        }
 
     def capabilities(self) -> frozenset[str]:
         return frozenset({"text_stream", "function_proposals"})
@@ -210,7 +355,7 @@ class OpenAICompatibleAdapter:
             "model": self._model,
             "messages": messages,
             "stream": True,
-            "max_completion_tokens": MAX_COMPLETION_TOKENS,
+            "max_completion_tokens": self._max_completion_tokens,
         }
         if self._profile.supports_stream_usage:
             payload["stream_options"] = {"include_usage": True}
@@ -225,6 +370,8 @@ class OpenAICompatibleAdapter:
             raise ProviderFailure("Adapter closed or model mismatch")
         if request.request_id in self._cancelled:
             raise ProviderFailure("Request was cancelled before dispatch")
+        if self._secret_ref is not None and self._secret_broker is not None:
+            self._secret_broker.resolve_for_model_provider(self._secret_ref, "openai")
         payload = self._build_payload(request)
         # Match SDK/httpx JSON serialization, including all history and complete tool schemas.
         # This offline byte bound plus framing/output margins is not exact billed usage.
@@ -235,12 +382,23 @@ class OpenAICompatibleAdapter:
             completion_reserve_tokens=payload["max_completion_tokens"],
         )
         reserved_units = max(request.reserved_cost_units, estimate.conservative_reserved_tokens)
+        if reserved_units > self._window_limits.context_window_tokens:
+            raise ProviderFailure(
+                f"MODEL_CONTEXT_WINDOW_EXCEEDED: reserved={reserved_units} > "
+                f"window={self._window_limits.context_window_tokens}"
+            )
 
         total_allowed_attempts = 1 + self._max_retries
         for attempt_idx in range(1, total_allowed_attempts + 1):
             if request.request_id in self._cancelled:
                 raise ProviderFailure("Request cancelled during retry backoff")
-            remaining_s = (request.deadline_monotonic_ms - time.monotonic() * 1000) / 1000
+            now_mono_ms = int(time.monotonic() * 1000)
+            if self._breaker is not None:
+                try:
+                    self._breaker.allow_request(now_ms=now_mono_ms)
+                except PermissionError as exc:
+                    raise ProviderFailure(str(exc)) from exc
+            remaining_s = (request.deadline_monotonic_ms - now_mono_ms) / 1000
             if remaining_s <= 0:
                 raise ProviderFailure("Request deadline expired before attempt")
 
@@ -298,9 +456,12 @@ class OpenAICompatibleAdapter:
                                 raise ProviderFailure("Malformed delta object")
                             c_delta = delta.get("content")
                             if c_delta is not None:
-                                if type(c_delta) is not str or finish_reason is not None:
+                                if type(c_delta) is not str or (
+                                    c_delta != "" and finish_reason is not None
+                                ):
                                     raise ProviderFailure("Invalid content delta")
-                                text_parts.append(c_delta)
+                                if c_delta:
+                                    text_parts.append(c_delta)
                             t_calls = delta.get("tool_calls")
                             if t_calls is not None:
                                 if type(t_calls) is not list or finish_reason is not None:
@@ -354,6 +515,7 @@ class OpenAICompatibleAdapter:
                     )
                     blocks.append(validated_call)
 
+                cached_tokens = 0
                 if usage is None:
                     self._budget.unknown(attempt_ref)
                 else:
@@ -369,14 +531,24 @@ class OpenAICompatibleAdapter:
                         or t_tok != p_tok + c_tok
                     ):
                         raise ProviderFailure("Invalid usage token counts")
+                    p_details = usage.get("prompt_tokens_details")
+                    if isinstance(p_details, dict) and type(p_details.get("cached_tokens")) is int:
+                        cached_tokens = max(0, int(p_details["cached_tokens"]))
+                    elif type(usage.get("cached_tokens")) is int:
+                        cached_tokens = max(0, int(usage["cached_tokens"]))
                     self._budget.settle(attempt_ref, p_tok, c_tok)
+                    if cached_tokens > 0 and hasattr(self._budget, "record_cached_tokens"):
+                        self._budget.record_cached_tokens(attempt_ref, cached_tokens)
                     settled = True
 
+                if self._breaker is not None:
+                    self._breaker.record_success()
                 return ModelResponse(
                     tuple(blocks),
                     None if usage is None else int(usage["prompt_tokens"]),
                     None if usage is None else int(usage["completion_tokens"]),
                     usage is None,
+                    cached_tokens=cached_tokens,
                 )
             except asyncio.CancelledError as exc:
                 if not settled:
@@ -385,6 +557,8 @@ class OpenAICompatibleAdapter:
             except Exception as exc:
                 if not settled:
                     self._budget.unknown(attempt_ref)
+                if self._breaker is not None:
+                    self._breaker.record_failure(now_ms=int(time.monotonic() * 1000))
                 is_retryable_pre_stream = (
                     not received_any_chunk
                     and attempt_idx < total_allowed_attempts

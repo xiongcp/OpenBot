@@ -1,7 +1,7 @@
 mod control;
 pub mod stream;
 pub mod tray;
-use control::{valid_id, Control, Preview, Settings};
+use control::{valid_id, valid_secret_ref, Control, Preview, Settings};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use tauri::State;
@@ -159,12 +159,13 @@ async fn client_reconcile_operation(
     valid_id(&operation_id, "op_")?;
     if ![
         "CONFIRMED_SUCCEEDED",
-        "CONFIRMED_NOT_EXECUTED",
+        "CONFIRMED_FAILED_NO_EFFECT",
         "KEEP_UNKNOWN",
     ]
     .contains(&outcome.as_str())
         || expected_version == 0
-        || evidence_artifact_ids.len() > 8
+        || evidence_artifact_ids.len() > 10
+        || (outcome != "KEEP_UNKNOWN" && evidence_artifact_ids.is_empty())
     {
         return Err("RECONCILE_INVALID".into());
     }
@@ -189,8 +190,7 @@ async fn client_emergency_stop(control: State<'_, Control>) -> Result<Value> {
         for item in arr {
             let st = item["state"].as_str().unwrap_or("");
             if ["RUNNING", "QUEUED", "WAITING_APPROVAL", "PAUSED"].contains(&st) {
-                if let (Some(tid), Some(ver)) =
-                    (item["task_id"].as_str(), item["version"].as_u64())
+                if let (Some(tid), Some(ver)) = (item["task_id"].as_str(), item["version"].as_u64())
                 {
                     if control
                         .call(
@@ -208,6 +208,40 @@ async fn client_emergency_stop(control: State<'_, Control>) -> Result<Value> {
     }
     Ok(json!({"emergency_stopped_tasks": cancelled}))
 }
+#[tauri::command]
+async fn client_set_secret(
+    control: State<'_, Control>,
+    secret_ref: String,
+    secret_value: String,
+) -> Result<Value> {
+    valid_secret_ref(&secret_ref)?;
+    if secret_value.trim().is_empty() || secret_value.len() > 8192 {
+        return Err("SECRET_VALUE_INVALID".into());
+    }
+    control.call(
+        "POST",
+        "/v1/client/secrets/set",
+        Some(json!({"secret_ref": secret_ref, "secret_value": secret_value})),
+    )
+}
+#[tauri::command]
+async fn client_secret_status(control: State<'_, Control>, secret_ref: String) -> Result<Value> {
+    valid_secret_ref(&secret_ref)?;
+    control.call(
+        "GET",
+        &format!("/v1/client/secrets/status?secret_ref={secret_ref}"),
+        None,
+    )
+}
+#[tauri::command]
+async fn client_delete_secret(control: State<'_, Control>, secret_ref: String) -> Result<Value> {
+    valid_secret_ref(&secret_ref)?;
+    control.call(
+        "POST",
+        "/v1/client/secrets/delete",
+        Some(json!({"secret_ref": secret_ref})),
+    )
+}
 pub fn run() {
     let args: Vec<_> = std::env::args_os().collect();
     let profile = if args.len() == 3 && args[1] == "--profile-dir" {
@@ -221,6 +255,17 @@ pub fn run() {
     };
     tauri::Builder::default()
         .manage(Control { profile })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let policy = tray::window_close_policy();
+                if policy.prevent_process_exit {
+                    api.prevent_close();
+                }
+                if policy.hide_window_to_tray {
+                    let _ = window.hide();
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             client_snapshot,
             client_trace,
@@ -235,7 +280,10 @@ pub fn run() {
             client_bootstrap_status,
             client_submit_evidence,
             client_reconcile_operation,
-            client_emergency_stop
+            client_emergency_stop,
+            client_set_secret,
+            client_secret_status,
+            client_delete_secret
         ])
         .setup(|app| {
             tauri::WebviewWindowBuilder::new(

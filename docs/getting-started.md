@@ -8,20 +8,22 @@
 3. 任务创建、审批预览与决定、未知结果核对均通过本地认证 CLI：`openbot task create|show|cancel|resume --profile-dir <dir>`、`openbot approval preview|decide --profile-dir <dir>` 与 `openbot operation show|reconcile --profile-dir <dir>`（凭据存于 `0600` 的 `owner_cli.token`，禁止在命令行传 `--token`）。
 4. 飞书安全配对（M2）：先在本地发起一次性短 TTL 挑战，远端回传后在本地确认 `tenant_key`/`app_id`/`open_id` 才可激活 owner。
 
-### 2. 已验证能力与 M4 边界说明
-- **当前已验证（M0—M3 本地）**：`Darwin arm64` 下 SQLite 23 表持久化、两次短事务派发、工作区 ACI 文件与补丁工具、受控进程与容器沙箱、结构化浏览器与 MCP 守卫、飞书受控契约与可观测性脱敏。
-- **尚未启用或属于 M4 范围**：Windows/Linux 原生实机验收、真实飞书企业租户联调、以及 **M4 桌面 Tauri UI、代码签名公证安装包与自动升级（`OB-073`/`OB-074`/`OB-082`/`OB-083`）尚未实现**。
+### 2. GA 范围（macOS 15+ Apple Silicon）与延期边界说明
+- **GA 目标平台与运行时边界**：GA 仅支持 `macOS 15+ Apple Silicon (Darwin arm64)`；Python Runtime（Python 3.12、venv、锁定依赖与 daemon/gateway）由安装器在 `.app` 外独立安装管理；浏览器同时支持 `managed_chromium`（默认受管 Chromium + Playwright）与 `system_chrome`（系统 Chrome `>= 130`），均强制使用 OpenBot 专用 Profile，不读取个人 Chrome 登录态或 Cookie。
+- **授权与密钥策略**：策略允许且在工作区/域名白名单内的只读操作自动获准（`POLICY_ALLOW` 并写入审计账本）；写入、受控执行与可能产生副作用的浏览器动作逐操作人工审批（`APPROVAL`）。API Key 与飞书密钥仅通过设置页专用安全通道写入 macOS Keychain。
+- **外部 Beta 缺陷分级（`L4`）与 POST-GA 延期项**：外部 Beta 要求 `S0/S1` 未决缺陷清零；原生桌面 AX（`V1-079/080`）、可验证记忆（`V1-083`）、持久定时触发（`V1-084`）、运行内多写范围授权（`C4`）以及 Windows/Linux/Intel 平台均列为 **POST-GA**。
 
 ---
 
 ## English Summary
 
-### 1. Setup & Local Workflow (macOS ARM64 Pilot)
+### 1. Setup & Local Workflow (macOS ARM64 GA Target)
 1. Sync locked dependencies and run verification: `uv sync --locked && .venv/bin/python scripts/verify.py`.
 2. Start the local control-plane daemon: `openbot daemon serve --profile-dir <dir>` and verify with `openbot health --profile-dir <dir> --require-daemon`.
 3. Manage tasks, approvals, and reconciliation via the authenticated CLI: `openbot task create|show|cancel|resume --profile-dir <dir>`, `openbot approval preview|decide --profile-dir <dir>`, and `openbot operation show|reconcile --profile-dir <dir>`.
 4. Feishu Pairing (M2): Generate a short-TTL local challenge and confirm the remote candidate (`tenant_key`/`app_id`/`open_id`) locally before activating owner authority.
 
-### 2. Verified Capabilities & M4 Boundaries
-- **Verified Locally (M0–M3 on Darwin arm64)**: 23-table SQLite persistence, two-transaction dispatch, workspace ACI tools, process/container isolation, browser/MCP guards, Feishu contract harness, and redacted observability.
-- **Unverified or M4 Scope**: Native Windows/Linux hardware verification, live Feishu tenant credentials, and **M4 desktop Tauri UI, code-signed installers, and auto-upgrade (`OB-073`/`OB-074`/`OB-082`/`OB-083`) are not yet implemented**.
+### 2. GA Scope (`macOS 15+ Apple Silicon`) & Deferred POST-GA Boundaries
+- **GA Target & Runtime**: Supports `macOS 15+ Apple Silicon (Darwin arm64)` only; Python runtime is installed outside `.app`; dual-mode browser supports `managed_chromium` (default) and `system_chrome` (`>= 130`), both using dedicated profiles without reading personal Chrome cookies.
+- **Authorization & Secrets**: In-scope read operations are auto-authorized (`POLICY_ALLOW`); write, execute, and consequential browser actions require per-operation human approval (`APPROVAL`). Secrets are stored exclusively in macOS Keychain via the dedicated settings channel.
+- **Beta Rubric (`L4`) & Deferred POST-GA Scope**: Zero open `S0/S1` defects required for GA sign-off; native AX (`V1-079/080`), verifiable memory (`V1-083`), cron triggers (`V1-084`), multi-write scoped grants (`C4`), and Windows/Linux/Intel platforms are deferred to **POST-GA**.

@@ -80,6 +80,7 @@ class FeishuInboundConfig:
     app_id: str
     workspace_id: str
     allow_group_chat: bool = False
+    allowed_group_chat_ids: frozenset[str] = frozenset()
     max_attachment_bytes: int = 10_485_760
 
 
@@ -129,13 +130,17 @@ class FeishuInboundAdapter:
 
         msg = dict(event.get("message") or {})
         chat_type = str(msg.get("chat_type", "p2p"))
-        if chat_type != "p2p" and not self._cfg.allow_group_chat:
-            return InboundEventOutcome(
-                ws_ack=True,
-                task_id=None,
-                rejection_code="GROUP_CHAT_DISABLED",
-                ack_latency_ms=int((time.monotonic() - t0) * 1000),
-            )
+        chat_id = str(msg.get("chat_id", ""))
+        if chat_type != "p2p":
+            if not self._cfg.allow_group_chat or (
+                self._cfg.allowed_group_chat_ids and chat_id not in self._cfg.allowed_group_chat_ids
+            ):
+                return InboundEventOutcome(
+                    ws_ack=True,
+                    task_id=None,
+                    rejection_code="GROUP_CHAT_DISABLED",
+                    ack_latency_ms=int((time.monotonic() - t0) * 1000),
+                )
 
         sender = dict(event.get("sender") or {})
         sender_id = dict(sender.get("sender_id") or {})

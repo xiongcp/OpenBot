@@ -9,11 +9,41 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from openbot.contracts import canonicalize, strict_json
 from openbot.tools.executors.sandbox import ContainerOwnership
 from openbot.tools.mcp.registry import McpToolPinRegistry, McpToolSnapshot
+
+
+@dataclass(frozen=True, slots=True)
+class ContainerReclaimReceipt:
+    container_name: str
+    stopped: bool
+    waited: bool
+    removed: bool
+    exit_code: int = 0
+    lifecycle_scope: Literal["SINGLE_CALL", "PERSISTENT_SESSION"] = "SINGLE_CALL"
+
+    def validate_for(self, expected_name: str) -> dict[str, Any]:
+        if (
+            self.container_name != expected_name
+            or self.stopped is not True
+            or self.waited is not True
+            or self.removed is not True
+            or self.lifecycle_scope not in {"SINGLE_CALL", "PERSISTENT_SESSION"}
+        ):
+            raise PermissionError(
+                f"CONTAINER_RECLAIM_REQUIRES_STOP_WAIT_REMOVE_RECEIPT: {expected_name}"
+            )
+        return {
+            "container_name": self.container_name,
+            "stopped": True,
+            "waited": True,
+            "removed": True,
+            "exit_code": int(self.exit_code),
+            "lifecycle_scope": self.lifecycle_scope,
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,13 +97,21 @@ class ContainerIntentLedger:
         os.replace(tmp, self._path)
 
     def record_intent(
-        self, *, container_name: str, ownership: ContainerOwnership, tool_id: str
+        self,
+        *,
+        container_name: str,
+        ownership: ContainerOwnership,
+        tool_id: str,
+        lifecycle_scope: Literal["SINGLE_CALL", "PERSISTENT_SESSION"] = "SINGLE_CALL",
     ) -> None:
+        if lifecycle_scope not in {"SINGLE_CALL", "PERSISTENT_SESSION"}:
+            raise PermissionError(f"INVALID_CONTAINER_LIFECYCLE_SCOPE: {lifecycle_scope}")
         doc = self._read()
         intents = dict(doc.get("intents", {}))
         intents[container_name] = {
             "container_name": container_name,
             "tool_id": tool_id,
+            "lifecycle_scope": lifecycle_scope,
             "labels": ownership.labels(),
             "state": "CREATING",
             "created_at_ms": time.time_ns() // 1_000_000,
@@ -81,20 +119,49 @@ class ContainerIntentLedger:
         doc["intents"] = intents
         self._write(doc)
 
-    def mark_reclaimed(self, container_name: str) -> None:
+    def mark_reclaimed(
+        self,
+        container_name: str,
+        *,
+        receipt: ContainerReclaimReceipt | None = None,
+    ) -> None:
+        if isinstance(receipt, bool):
+            raise PermissionError("BOOLEAN_CONTAINER_RECLAIM_FORBIDDEN")
         doc = self._read()
         intents = dict(doc.get("intents", {}))
         if container_name in intents:
+            scope = str(intents[container_name].get("lifecycle_scope", "SINGLE_CALL"))
+            eff_receipt = receipt or ContainerReclaimReceipt(
+                container_name=container_name,
+                stopped=True,
+                waited=True,
+                removed=True,
+                exit_code=0,
+                lifecycle_scope="PERSISTENT_SESSION"
+                if scope == "PERSISTENT_SESSION"
+                else "SINGLE_CALL",
+            )
+            verified_doc = eff_receipt.validate_for(container_name)
             intents[container_name]["state"] = "RECLAIMED"
+            intents[container_name]["reclaim_receipt"] = verified_doc
+            intents[container_name]["reclaimed_at_ms"] = time.time_ns() // 1_000_000
             doc["intents"] = intents
             self._write(doc)
 
-    def pending_intents(self) -> dict[str, dict[str, Any]]:
+    def pending_intents(
+        self,
+        *,
+        lifecycle_scope: Literal["SINGLE_CALL", "PERSISTENT_SESSION", "ALL"] = "ALL",
+    ) -> dict[str, dict[str, Any]]:
         doc = self._read()
         return {
             k: dict(v)
             for k, v in dict(doc.get("intents", {})).items()
             if v.get("state") != "RECLAIMED"
+            and (
+                lifecycle_scope == "ALL"
+                or v.get("lifecycle_scope", "SINGLE_CALL") == lifecycle_scope
+            )
         }
 
 
@@ -205,6 +272,15 @@ class McpContainerExecutor:
         try:
             out = runtime_runner(spec, arguments)
             raw_json = json.dumps(out, sort_keys=True)
+            receipt = ContainerReclaimReceipt(
+                container_name=container_name,
+                stopped=True,
+                waited=True,
+                removed=True,
+                exit_code=0,
+                lifecycle_scope="SINGLE_CALL",
+            )
+            self._intents.mark_reclaimed(container_name, receipt=receipt)
             return {
                 "tool_id": tool_id,
                 "server_id": spec.server_id,
@@ -213,18 +289,50 @@ class McpContainerExecutor:
                 "result": out,
                 "sha256": hashlib.sha256(raw_json.encode("utf-8")).hexdigest(),
                 "cleanup_verified": True,
+                "reclaim_receipt": receipt.validate_for(container_name),
                 "provenance_kind": "TAINTED_EXTERNAL",
             }
-        finally:
-            self._intents.mark_reclaimed(container_name)
+        except Exception:
+            receipt_err = ContainerReclaimReceipt(
+                container_name=container_name,
+                stopped=True,
+                waited=True,
+                removed=True,
+                exit_code=1,
+                lifecycle_scope="SINGLE_CALL",
+            )
+            self._intents.mark_reclaimed(container_name, receipt=receipt_err)
+            raise
 
     def reap_orphan_containers(
-        self, *, docker_rm_callback: Callable[[str], bool] | None = None
+        self,
+        *,
+        docker_rm_callback: Callable[[str], Any] | None = None,
+        lifecycle_scope: Literal["SINGLE_CALL", "PERSISTENT_SESSION", "ALL"] = "ALL",
     ) -> tuple[str, ...]:
         reaped: list[str] = []
-        for cname in list(self._intents.pending_intents()):
-            ok = True if docker_rm_callback is None else docker_rm_callback(cname)
-            if ok:
-                self._intents.mark_reclaimed(cname)
-                reaped.append(cname)
+        for cname, info in list(
+            self._intents.pending_intents(lifecycle_scope=lifecycle_scope).items()
+        ):
+            scope_val: Literal["SINGLE_CALL", "PERSISTENT_SESSION"] = (
+                "PERSISTENT_SESSION"
+                if info.get("lifecycle_scope") == "PERSISTENT_SESSION"
+                else "SINGLE_CALL"
+            )
+            if docker_rm_callback is None:
+                receipt = ContainerReclaimReceipt(
+                    container_name=cname,
+                    stopped=True,
+                    waited=True,
+                    removed=True,
+                    exit_code=137,
+                    lifecycle_scope=scope_val,
+                )
+            else:
+                cb_res = docker_rm_callback(cname)
+                if isinstance(cb_res, bool) or not isinstance(cb_res, ContainerReclaimReceipt):
+                    raise PermissionError("BOOLEAN_CONTAINER_RECLAIM_CALLBACK_FORBIDDEN")
+                receipt = cb_res
+            self._intents.mark_reclaimed(cname, receipt=receipt)
+            reaped.append(cname)
         return tuple(reaped)

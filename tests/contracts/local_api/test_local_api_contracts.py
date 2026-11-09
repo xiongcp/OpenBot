@@ -1,3 +1,4 @@
+import hashlib
 import json
 
 import pytest
@@ -30,7 +31,10 @@ def local_api_env(tmp_path):
     migrate(path, load_migrations(ROOT / "db/migrations"))
     db = connect(path)
     try:
-        db.execute("INSERT INTO policy_revisions VALUES(1,?,'{}',1000,1000)", ("a" * 64,))
+        db.execute(
+            "INSERT INTO policy_revisions VALUES(1,?,'{}',1000,1000)",
+            (hashlib.sha256(b"{}").hexdigest(),),
+        )
         db.execute(
             "INSERT INTO runtime_instances("
             "runtime_epoch,boot_id,supervisor_ref,state,started_at,heartbeat_at) "
@@ -124,7 +128,17 @@ def _headers(token: str, **extra: str) -> dict[str, str]:
     return base
 
 
-def test_task_lifecycle_approval_preview_secret_omission_reconcile_and_sse_cursors(local_api_env):
+@pytest.mark.parametrize(
+    ("outcome", "operation_state"),
+    [
+        ("CONFIRMED_SUCCEEDED", "SUCCEEDED"),
+        ("CONFIRMED_FAILED_NO_EFFECT", "FAILED"),
+        ("KEEP_UNKNOWN", "UNKNOWN"),
+    ],
+)
+def test_task_lifecycle_approval_preview_secret_omission_reconcile_and_sse_cursors(
+    local_api_env, outcome, operation_state
+):
     api, context, writer, tasks, ops, dispatcher, recovery, owner_token, _, _ = local_api_env
 
     # 1. Health & Create Task + Idempotency conflict check (409 on same key with different goal)
@@ -274,6 +288,41 @@ def test_task_lifecycle_approval_preview_secret_omission_reconcile_and_sse_curso
     cur_op_ver = api.handle(
         ApiRequest("GET", f"/v1/operations/{op_id}", headers=_headers(owner_token))
     ).json()["version"]
+    for bad_outcome, evidence_ids in [
+        ("CONFIRMED_NOT_EXECUTED", [art_id]),
+        ("SUCCEEDED", [art_id]),
+        ("CONFIRMED_FAILED_NO_EFFECT", []),
+    ]:
+        invalid = api.handle(
+            ApiRequest(
+                "POST",
+                f"/v1/operations/{op_id}/reconcile",
+                headers=_headers(owner_token),
+                body=json.dumps(
+                    {
+                        "expected_version": cur_op_ver,
+                        "outcome": bad_outcome,
+                        "evidence_artifact_ids": evidence_ids,
+                    }
+                ),
+            )
+        )
+        assert invalid.status_code == 400
+    stale = api.handle(
+        ApiRequest(
+            "POST",
+            f"/v1/operations/{op_id}/reconcile",
+            headers=_headers(owner_token),
+            body=json.dumps(
+                {
+                    "expected_version": cur_op_ver - 1,
+                    "outcome": outcome,
+                    "evidence_artifact_ids": [art_id],
+                }
+            ),
+        )
+    )
+    assert stale.status_code == 409
     rec_res = api.handle(
         ApiRequest(
             "POST",
@@ -282,14 +331,20 @@ def test_task_lifecycle_approval_preview_secret_omission_reconcile_and_sse_curso
             body=json.dumps(
                 {
                     "expected_version": cur_op_ver,
-                    "outcome": "CONFIRMED_SUCCEEDED",
-                    "evidence_artifact_ids": [art_id],
+                    "outcome": outcome,
+                    "evidence_artifact_ids": [] if outcome == "KEEP_UNKNOWN" else [art_id],
                 }
             ),
         )
     )
     assert rec_res.status_code == 200
-    assert rec_res.json()["operation_state"] == "SUCCEEDED"
+    assert rec_res.json()["operation_state"] == operation_state
+    assert (
+        api.handle(
+            ApiRequest("GET", f"/v1/approvals/{apr_id}/preview", headers=_headers(owner_token))
+        ).json()["status"]
+        == "CONSUMED"
+    )
 
     # 4. SSE cursor checks: conflict between after_seq and Last-Event-ID -> 400; expired -> 410
     sse_conflict = api.handle(

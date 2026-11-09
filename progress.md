@@ -128,3 +128,23 @@
 - 2026-11-05: 飞书网关普通 Task 入口绕过与 token principal 混淆 RED 2 failed 后已封闭。现有入站集成迁移到新受限入口，未删除断言。完整验证 feishu-composition-20261105：408 passed / 2 native skips，8/8 checks；实际 WebSocket 到共享 Task 仍待现场联调。
 
 - 自动审批拒绝移出失败测试和全目录自动修复；未执行该命令，保留全部回归并实现 SDK 消费者。新生命周期测试暴露 stdin 未 flush 的 BrokenPipe，修复后 4/4 网关单测通过。9d25a5d 的 CI 暴露旧入站测试仍走普通 Task 入口；后续共享入口提交迁移该集成，保留原去重/ACK/拒绝断言。
+
+## 2026-11-06 GA 本地实施
+
+已核验基线与未跟踪文件；正在复现 A0/A2。未提交、推送或发送外部消息。
+
+A0/A2 RED: 平台与 CLI 4 failed/2 passed；UI 2 failed/6 passed；rustfmt 复现 lib.rs 一处格式差异。已先补 ADR-0004 与客户端合同，再做最小平台分支与枚举修复；UI GREEN 8 passed。发现并复用 /private/tmp 的固定 Rust 1.91.0，无需安装新工具链。Python heredoc 曾遇系统 Python 非 UTF-8 解析失败，无文件写入；改用 apply_patch。
+
+A0/A2 相关回归 20 passed；KEEP_UNKNOWN CLI 后续 3 参数化场景通过。Rust 1.91.0 fmt/test/build 均通过（5 Rust tests）。SDK 专项 76 passed。完整 M0 验证 7/8 checks 通过；pytest 6 failed/587 passed/38 skipped，全部失败位于原有未跟踪的“2”副本：client_control 一项及 feishu_live_gateway 五项。原文件保留，不跳过或改断言。A3 npm test 原因是缺 tests/website.test.mjs；补真实静态测试后 3 passed，并新增本地 CI job，尚无远端 run。
+Linux 临时容器首跑因 64MB tmpfs 小于 doctor 512MB 门限正确告警；调整测试临时盘容量到 1GB 重跑，不改产品阈值。新增 API 测试误用 approval preview 的 state 字段，按既有 schema 更正为 status（非产品修改）。
+
+A1/A4：ADR-0015、入口/模块/盲区清单与保守状态生成已完成本地检查；旧状态快照与 HEAD 内容一致，当前没有 VERIFIED/QUALIFIED 声明。A1 初始 RED 3 failed → GREEN 3 passed。独立只读审阅发现缺审计依据仍可生成，新增 12 反例 RED 12 failed → GREEN 12 passed；合并状态/官网 Python 测试 16 passed。保留 Rust 8/10 evidence 上限差异为 H2 后续，未扩大本批。
+Linux doctor 禁网容器探针 PASS（Linux aarch64，合成 profile，非原生产品资格）。本批日志/补充报告保存 evidence/ga/local-20261106；SDK 专项 76 passed 的终端结果另记录，不伪造原始日志。当前相关回归 25 passed；最后修复后的全量结果待汇总。未提交、推送或外发消息。
+
+最终 ga-a0-a4-review-fixed：pytest 602 passed / 6 failed / 38 skipped；其余 7 checks PASS。全部六项失败仍在原有未跟踪副本，未隐藏。证据文档 docs/evidence/ga-2026-11-06.md 已补齐，下一批 B1/B2/B3，再 BR-01。
+
+B1/B2：先落 ADR-0016 与启动/身份/恢复兼容矩阵。B2 SQLite RED 7 failed：固定身份、撤销/停用/歧义未拒绝及初始化部分残留；进程 RED 5 failed：默认种子身份和不安全 profile 继续监听。最小修复后 SQLite 7 passed；首次相关21项中旧 CLI 正向夹具因0755被正确拒绝，改为显式0700（保留新权限拒绝反例），后续28项相关回归通过。一处补丁因格式化后上下文不匹配被原子拒绝，重新定位后应用。
+
+B2 补充：可写且非 sticky 的祖先目录会使其他用户有机会替换 private 根，已补真实文件系统失败反例并拒绝该路径；不声称防御同 OS 用户恶意修改或完整跨进程隔离。
+
+B1/B2 收尾：全量首次暴露安装适配器创建0755导致两项真实接线回归，已改适配器创建私有 profile。只读独立审阅两项父目录问题（祖先链接切换、umask002新建父目录）均新增反例 RED→GREEN；UTC 创建时间反例也已修复固定1000。最终 ga-b1-b2-final：619 passed / 6 failed / 38 skipped，其他七项检查 PASS；专项17 passed，之前相关34 passed、Node11 passed，SDK合成76 passed（终端观测）。证据 docs/evidence/ga-b1-b2-2026-11-06.md；无提交/推送/外发，13个用户副本保留。B1/B2仅本地范围完成，下一批B3可信旧域隔离与epoch；现有模拟布尔值不作证明，BR-01尚未就绪。

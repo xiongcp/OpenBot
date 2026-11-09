@@ -1,3 +1,37 @@
+# OpenBot GA 本地实施（2026-11-06）
+
+当前目标：按 `/Users/Zhuanz/Documents/Codex/2026-11-06/referenced-chatgpt-conversation-this-is-an/outputs/OpenBot-GA` 新版任务卡推进；05 原文仅追溯。
+本轮授权：仅本地实现、测试、文档；禁止提交、推送、合并、发布、远端设置与第三方消息。下方 11-05 授权和范围仅为历史，不适用于本轮。
+产品决策：macOS 15+ ARM；managed Chromium/Playwright + system Chrome，专用 profile；Python/venv/依赖在 .app 外；策略允许的范围内只读免人工审批，写/执行/浏览器副作用逐操作审批，密钥专用通道。
+
+## 当前批次
+
+1. [complete local scope] A0/A2：平台探针、Rust fmt 与核对枚举已修复；远端同候选 CI、原生 UI 往返仍未验证，卡片不标 DONE。
+2. [complete local scope] A1/A3/A4：入口审计、保守状态生成、官网真实测试、本地 CI 和历史文档说明已落地；只读审阅 P2 缺维度校验已 RED→GREEN 修复。
+3. [complete local scope] B1/B2：ADR-0016、随机持久身份和私有 profile 守卫已接线；17 项专项通过，完整验收/GA 状态不推定 DONE。
+4. [in_progress] B3–B5：可信 epoch/旧域回收、内部管理入口与恢复事务；前置就绪后优先 BR-01 原生双模式隔离有界验证。
+5. [pending] 继续新版 GA DAG 的独立就绪任务；缺签名/租户/原生资格只阻塞受影响门禁。
+
+验证：失败用例 RED→GREEN、相关回归、diff/机密检查；区分 UNIT/SYNTHETIC/NATIVE/LIVE_EXTERNAL；未经完整验收不更新 GA DONE。
+保留全部 OB/V1/A–L/BR ID、用户改动与未跟踪文件。凭据不进入文件、日志、模型或证据。
+
+## 当前发现与偏离
+
+- B1/B2 本地范围已验证，证据见 docs/evidence/ga-b1-b2-2026-11-06.md。独立审阅的两个父目录问题已 RED→GREEN；固定 epoch、模拟 supervisor 隔离字段与外部管理入口仍待 B3/B4，不能由 B2 推定通过。
+
+- 全量 pytest 包含用户未跟踪副本，6 项失败保留；不删除、不放宽、不忽略。B1/B2 最终 619 passed / 6 failed / 38 skipped，其余七项 PASS；命令见对应证据文档。
+- 当前没有发布候选；全部公开能力 NOT_WIRED/WIRED_UNVERIFIED，qualification=NOT_RUN。L1 聚合器实施前不开放 VERIFIED。
+- Final review: one read-only independent reviewer; one P2 fixed with 12 RED-to-GREEN cases. Deferred minor: existing Rust 8 evidence limit vs public schema 10; H2 follow-up.
+
+- 本地 HEAD/origin-main 均为 16aac6d；远端 API 亦返回同 SHA。
+- 工作区原有 13 个未跟踪的“2”副本，不读作权威实现，不清理。
+- 本次只留工作区 diff，不执行历史计划中的 commit/push/发布步骤；不建立会隐去用户未跟踪文件的新基线。
+- OpenViking Experience 查询无匹配；计划目录为实施事实源。
+- 技能缓存 planning-with-files 3.28.0 路径缺失，已读取现存主机版本；workflow 已确认为 .github/workflows/pr.yml。
+
+---
+## 历史计划（保留，以下授权与状态不代表本轮）
+
 # OpenBot v1.2 实施计划
 
 目标：保留 OB-001 至 OB-096，按依赖实施到 M3；任务完成须有正向、负向和所需真实环境证据。

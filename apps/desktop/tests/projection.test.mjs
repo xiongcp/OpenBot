@@ -2,10 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mergeTrace, emptyTrace, effectStage, totals } from '../ui/projection.js';
 import { messages, translate } from '../ui/i18n.js';
-import { evaluateOnboardingState, validateKeychainSecretInput } from '../ui/onboarding.js';
-import { buildDiffModel, computeApprovalCountdown } from '../ui/diff_viewer.js';
+import { evaluateOnboardingState, evaluateGaOnboardingReadiness, validateKeychainSecretInput } from '../ui/onboarding.js';
+import { buildDiffModel, buildMultiFileDiffModel, computeApprovalCountdown } from '../ui/diff_viewer.js';
 import { computeHierarchicalDagLayout } from '../ui/dag_layout.js';
 import { createReconciliationWizardState, validateReconciliationSubmission } from '../ui/reconcile_wizard.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const event = (id, seq, kind, parent = null, data = {}) => ({ event_id: id, global_seq: seq, kind, parent_event_id: parent, data, run_id: 'run_1', task_id: 'tsk_1' });
 const batch = events => ({ run_id: 'run_1', task_id: 'tsk_1', events, last_seq: events.at(-1)?.global_seq || 0 });
@@ -95,8 +98,127 @@ test('hierarchical DAG layout and UNKNOWN reconciliation wizard enforce safety i
   const valid = validateReconciliationSubmission({
     operationId: 'op_1',
     expectedVersion: 4,
-    outcome: 'CONFIRMED_NOT_EXECUTED',
+    outcome: 'CONFIRMED_FAILED_NO_EFFECT',
     evidenceContent: 'Verified target unchanged',
   });
-  assert.equal(valid.outcome, 'CONFIRMED_NOT_EXECUTED');
+  assert.equal(valid.outcome, 'CONFIRMED_FAILED_NO_EFFECT');
+});
+
+test('reconciliation rejects obsolete outcomes and requires evidence for confirmed results', () => {
+  for (const outcome of ['CONFIRMED_NOT_EXECUTED', 'SUCCEEDED', 'FAILED', 'unknown']) {
+    assert.throws(() => validateReconciliationSubmission({outcome, evidenceContent: 'receipt'}), /INVALID_RECONCILE_OUTCOME/);
+  }
+  for (const outcome of ['CONFIRMED_SUCCEEDED', 'CONFIRMED_FAILED_NO_EFFECT']) {
+    assert.throws(() => validateReconciliationSubmission({outcome}), /EVIDENCE_CONTENT_REQUIRED/);
+  }
+  assert.equal(validateReconciliationSubmission({outcome: 'KEEP_UNKNOWN'}).outcome, 'KEEP_UNKNOWN');
+});
+
+test('H1 multi-file diff model and unapprovable guard disable approve when truncated, binary, or secret', () => {
+  const multi = buildMultiFileDiffModel({
+    approvable: true,
+    precondition_drift: false,
+    truncated: false,
+    data_class: 'WORKSPACE',
+    files: [
+      {
+        path: 'src/a.py',
+        old_sha256: 'aaaa1111',
+        new_sha256: 'bbbb2222',
+        diff_lines: ['--- a/src/a.py', '+++ b/src/a.py', '-x = 1', '+x = 2'],
+        truncated: false,
+        binary: false,
+        precondition_drift: false,
+      },
+      {
+        path: 'src/b.py',
+        old_sha256: 'cccc3333',
+        new_sha256: 'dddd4444',
+        diff_lines: ['--- a/src/b.py', '+++ b/src/b.py', '-y = 1', '+y = 2'],
+        truncated: false,
+        binary: false,
+        precondition_drift: false,
+      },
+    ],
+  });
+  assert.equal(multi.fileCount, 2);
+  assert.equal(multi.approvable, true);
+  assert.equal(multi.files[0].model.oldBadge, 'aaaa1111');
+  assert.equal(multi.files[1].model.newBadge, 'dddd4444');
+
+  const truncCountdown = computeApprovalCountdown(20_000, 10_000, {
+    truncated: true,
+    approvable: false,
+    unapprovableReason: 'DIFF_TRUNCATED',
+  });
+  assert.equal(truncCountdown.approveDisabled, true);
+  assert.equal(truncCountdown.reason, 'DIFF_TRUNCATED');
+
+  const secretCountdown = computeApprovalCountdown(20_000, 10_000, {
+    dataClass: 'SECRET',
+  });
+  assert.equal(secretCountdown.approveDisabled, true);
+  assert.equal(secretCountdown.reason, 'SECRET_DATA_CLASS');
+});
+
+test('H6 GA onboarding readiness enforces macOS 15+ ARM64, external runtime, network consent, and browser checks', () => {
+  assert.equal(
+    evaluateGaOnboardingReadiness({ os: 'Linux', arch: 'x86_64', macosMajor: 15 }).blockerCode,
+    'UNSUPPORTED_PLATFORM_REQUIRES_MACOS15_ARM64'
+  );
+  assert.equal(
+    evaluateGaOnboardingReadiness({ os: 'Darwin', arch: 'arm64', macosMajor: 15, bundledPythonInApp: true }).blockerCode,
+    'BUNDLED_PYTHON_IN_APP_FORBIDDEN'
+  );
+  assert.equal(
+    evaluateGaOnboardingReadiness({
+      os: 'Darwin',
+      arch: 'arm64',
+      macosMajor: 15,
+      externalRuntimeReady: false,
+      networkDownloadRequired: true,
+      networkDownloadConsented: false,
+    }).blockerCode,
+    'NETWORK_DOWNLOAD_CONSENT_REQUIRED'
+  );
+  const badChrome = evaluateGaOnboardingReadiness({
+    os: 'Darwin',
+    arch: 'arm64',
+    macosMajor: 15,
+    externalRuntimeReady: true,
+    browserMode: 'system_chrome',
+    systemChromeCompatible: false,
+  });
+  assert.equal(badChrome.blockerCode, 'SYSTEM_CHROME_MISSING_OR_INCOMPATIBLE');
+  assert.equal(badChrome.silentFallbackPermitted, false);
+
+  const ready = evaluateGaOnboardingReadiness({
+    os: 'Darwin',
+    arch: 'arm64',
+    macosMajor: 15,
+    externalRuntimeReady: true,
+    browserMode: 'managed_chromium',
+    managedChromiumReady: true,
+    daemonAlive: true,
+    workspaceBound: true,
+    credentialsConfigured: true,
+    safetyDrillCompleted: true,
+  });
+  assert.equal(ready.ready, true);
+  assert.equal(ready.currentStep, 'READY');
+});
+
+test('H1-H7 app.js and index.html wire diff_viewer, reconcile_wizard, dag_layout, onboarding, dual browser, and secret channel', () => {
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const appJs = fs.readFileSync(path.join(dir, '../ui/app.js'), 'utf8');
+  const indexHtml = fs.readFileSync(path.join(dir, '../ui/index.html'), 'utf8');
+  for (const mod of ['diff_viewer.js', 'reconcile_wizard.js', 'dag_layout.js', 'onboarding.js']) {
+    assert.ok(appJs.includes(mod), `app.js must import ${mod}`);
+  }
+  for (const id of ['reconcile-panel', 'onboarding-banner', 'secret-form', 'theme-toggle']) {
+    assert.ok(indexHtml.includes(`id="${id}"`), `index.html must include #${id}`);
+  }
+  assert.ok(indexHtml.includes('name="browser_mode"'));
+  assert.ok(indexHtml.includes('name="browser_allowed_domains"'));
+  assert.ok(indexHtml.includes('type="password"'));
 });

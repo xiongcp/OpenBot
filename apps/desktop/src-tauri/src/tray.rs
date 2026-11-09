@@ -82,6 +82,21 @@ pub fn build_sanitized_notification(
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WindowClosePolicy {
+    pub prevent_process_exit: bool,
+    pub hide_window_to_tray: bool,
+    pub daemon_stopped: bool,
+}
+
+pub fn window_close_policy() -> WindowClosePolicy {
+    WindowClosePolicy {
+        prevent_process_exit: true,
+        hide_window_to_tray: true,
+        daemon_stopped: false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,5 +111,10 @@ mod tests {
             build_sanitized_notification("WAITING_APPROVAL", "workspace.apply_patch", "SECRET");
         assert!(!notif.contains_raw_secrets);
         assert!(notif.body.contains("敏感详情已隐藏"));
+
+        let close_pol = window_close_policy();
+        assert!(close_pol.prevent_process_exit);
+        assert!(close_pol.hide_window_to_tray);
+        assert!(!close_pol.daemon_stopped);
     }
 }

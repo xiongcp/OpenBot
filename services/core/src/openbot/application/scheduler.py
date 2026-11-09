@@ -16,6 +16,7 @@ from openbot.application.resources import ResourceBusyError, ResourceCoordinator
 from openbot.application.state_machine import TaskStateService
 from openbot.contracts import strict_json
 from openbot.storage.inbox import InboundContext, authorize
+from openbot.storage.profile_files import open_private_file
 from openbot.storage.writer import Writer
 
 
@@ -42,7 +43,7 @@ class SingleInstanceSupervisorLock:
     def acquire_and_mint_handoff(self, *, runtime_epoch: str, boot_id: str) -> DaemonHandoffTicket:
         if self._fd is not None:
             raise PermissionError("Supervisor instance already holds profile lock")
-        fd = os.open(self._path, os.O_CREAT | os.O_RDWR, 0o600)
+        fd = open_private_file(self._path, os.O_CREAT | os.O_RDWR)
         try:
             if sys.platform != "win32":
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)

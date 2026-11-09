@@ -10,7 +10,22 @@
     "workspace_tools": {"enum": ["OFF", "READ", "READ_WRITE"]},
     "skill_enabled": {"type": "boolean"},
     "mcp_enabled": {"type": "boolean"},
-    "feishu_enabled": {"type": "boolean"}
+    "feishu_enabled": {"type": "boolean"},
+    "approval_ttl_minutes": {"type": "integer", "minimum": 5, "maximum": 10080},
+    "policy_rules": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "properties": {
+          "effect": {"enum": ["ALLOW", "DENY"]},
+          "tool": {"type": "string", "pattern": "^(\\*|[a-z][a-z0-9_.-]{1,127})$"},
+          "path_glob": {"type": "string", "minLength": 1, "maxLength": 512}
+        },
+        "required": ["effect", "tool", "path_glob"],
+        "additionalProperties": false
+      }
+    }
   },
   "required": ["locale", "model", "mode", "max_steps", "workspace_tools", "skill_enabled", "mcp_enabled", "feishu_enabled"],
   "additionalProperties": false

@@ -44,6 +44,7 @@ class ModelResponse:
     input_tokens: int | None
     output_tokens: int | None
     usage_estimated: bool
+    cached_tokens: int = 0
 
 
 class ModelTransport(Protocol):

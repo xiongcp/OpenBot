@@ -3,6 +3,7 @@
 import hashlib
 import os
 import stat
+import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -70,6 +71,68 @@ class SearchResult:
     files_scanned: int
     truncated: bool
     truncation_reason: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class GitReadResult:
+    subcommand: Literal["status", "diff"]
+    argv: tuple[str, ...]
+    output_text: str
+    sha256: str
+    truncated: bool
+    provenance_kind: Literal["UNTRUSTED_WORKSPACE_FILE"] = "UNTRUSTED_WORKSPACE_FILE"
+    executable_instructions: Literal[False] = False
+
+
+_SAFE_GIT_PREFIX: tuple[str, ...] = (
+    "git",
+    "--no-pager",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "diff.external=",
+    "-c",
+    "filter.lfs.process=",
+    "-c",
+    "filter.lfs.smudge=",
+    "-c",
+    "filter.lfs.clean=",
+)
+
+
+def build_readonly_git_command(
+    subcommand: Literal["status", "diff"], *, subpath: str = "."
+) -> tuple[tuple[str, ...], dict[str, str]]:
+    """Build hardened read-only git argv and clean env blocking hooks, fsmonitor, and ext-diff."""
+    if subpath != ".":
+        if subpath.startswith("-"):
+            raise PermissionError("FORBIDDEN_GIT_OPTION_INJECTION")
+        validate_relative_workspace_path(subpath)
+    clean_env = {
+        "PATH": "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_ATTR_NOSYSTEM": "1",
+        "HOME": "/nonexistent",
+        "LC_ALL": "C.UTF-8",
+    }
+    if subcommand == "status":
+        argv = (*_SAFE_GIT_PREFIX, "status", "--porcelain=v1", "-uall", "--", subpath)
+    elif subcommand == "diff":
+        argv = (
+            *_SAFE_GIT_PREFIX,
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--color=never",
+            "--",
+            subpath,
+        )
+    else:
+        raise PermissionError(f"UNSUPPORTED_READONLY_GIT_SUBCOMMAND: {subcommand}")
+    return argv, clean_env
 
 
 def build_pinned_ripgrep_command(
@@ -297,4 +360,37 @@ class WorkspaceReadTools:
             files_scanned=scanned,
             truncated=truncated,
             truncation_reason=reason,
+        )
+
+    def git_status(self, *, subpath: str = ".") -> GitReadResult:
+        return self._run_git_readonly("status", subpath=subpath)
+
+    def git_diff(self, *, subpath: str = ".") -> GitReadResult:
+        return self._run_git_readonly("diff", subpath=subpath)
+
+    def _run_git_readonly(
+        self, subcommand: Literal["status", "diff"], *, subpath: str = "."
+    ) -> GitReadResult:
+        if self._root.is_symlink() or not self._root.is_dir():
+            raise PermissionError("Workspace root must be a real directory")
+        argv, clean_env = build_readonly_git_command(subcommand, subpath=subpath)
+        proc = subprocess.run(
+            list(argv),
+            cwd=self._root,
+            env=clean_env,
+            capture_output=True,
+            timeout=max(0.5, self._limits.timeout_ms / 1000),
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise PermissionError(f"GIT_READONLY_FAILED: exit_code={proc.returncode}")
+        raw = proc.stdout
+        truncated = len(raw) > self._limits.max_global_output_bytes
+        shown = raw[: self._limits.max_global_output_bytes].decode("utf-8", "replace")
+        return GitReadResult(
+            subcommand=subcommand,
+            argv=argv,
+            output_text=shown,
+            sha256=hashlib.sha256(raw).hexdigest(),
+            truncated=truncated,
         )

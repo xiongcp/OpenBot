@@ -1,3 +1,10 @@
+# 当前 GA 范围覆盖（2026-11-06）
+
+本文下方为 v1.2 历史设计。当前 GA 由用户确认：macOS 15+ Apple Silicon；managed Chromium + Playwright 与 system Chrome 双模式、专用 Profile；Python/venv/依赖在 .app 外由安装器管理。范围内且 policy 允许的只读免人工审批；写/执行/浏览器潜在副作用逐操作审批；密钥经设置专用安全通道。原三平台 M3 与 OB/V1 编号保留，AX/记忆/定时为 GA 后。详见 ADR-0011 补充、ADR-0015 与 project-status.md；原设计或模块存在不构成 GA 资格。
+
+---
+## v1.2 历史范围（原文保留）
+
 # OpenBot 产品范围与工程基线
 
 版本 1.2 · 2026 年 11 月 4 日 · 状态为建议实施基线

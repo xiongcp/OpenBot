@@ -1,11 +1,15 @@
 """OS process-tree supervision port, PID reuse protection, and quarantine gating."""
 
+import json
 import os
 import signal
 import sys
 import time
 from dataclasses import dataclass
-from typing import Literal
+from pathlib import Path
+from typing import Any, Literal
+
+from openbot.storage.profile_files import open_private_file, write_private_file
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,16 +168,75 @@ def _pid_alive(pid: int) -> bool:
 class ProcessSupervisorService:
     """Supervise worker process groups and containers without mistaking UI exit for daemon stop."""
 
-    def __init__(self, *, runtime_epoch: str) -> None:
+    def __init__(self, *, runtime_epoch: str, state_path: Path | None = None) -> None:
         self._epoch = runtime_epoch
+        self._state_path = state_path
         self._daemon_running = True
         self._supervisor_reachable = True
         self._workers: dict[str, ManagedWorkerIdentity] = {}
         self._unreclaimable_containers: set[str] = set()
         self._simulated_residual_workers: dict[str, tuple[int, ...]] = {}
+        self._load_state()
+
+    def _load_state(self) -> None:
+        if self._state_path is None or not self._state_path.is_file():
+            return
+        fd = open_private_file(self._state_path, os.O_RDONLY)
+        with os.fdopen(fd, "r", encoding="utf-8") as f:
+            doc = dict(json.load(f))
+        self._supervisor_reachable = bool(doc.get("supervisor_reachable", True))
+        self._unreclaimable_containers = {str(x) for x in doc.get("unreclaimable_containers", [])}
+        self._simulated_residual_workers = {
+            str(k): tuple(int(p) for p in v)
+            for k, v in dict(doc.get("simulated_residual_workers", {})).items()
+        }
+        self._workers = {}
+        for item in doc.get("workers", []):
+            raw_cid = item.get("container_id")
+            ident = ManagedWorkerIdentity(
+                worker_id=str(item["worker_id"]),
+                runtime_epoch=str(item["runtime_epoch"]),
+                operation_id=str(item["operation_id"]),
+                attempt_id=str(item["attempt_id"]),
+                pid=int(item["pid"]),
+                pgid=int(item["pgid"]),
+                process_start_token=str(item["process_start_token"]),
+                known_descendant_pids=tuple(int(p) for p in item.get("known_descendant_pids", [])),
+                container_id=None if raw_cid is None else str(raw_cid),
+            )
+            self._workers[ident.worker_id] = ident
+
+    def _persist_state(self) -> None:
+        if self._state_path is None:
+            return
+        doc: dict[str, Any] = {
+            "supervisor_reachable": self._supervisor_reachable,
+            "unreclaimable_containers": sorted(self._unreclaimable_containers),
+            "simulated_residual_workers": {
+                k: list(v) for k, v in sorted(self._simulated_residual_workers.items())
+            },
+            "workers": [
+                {
+                    "worker_id": ident.worker_id,
+                    "runtime_epoch": ident.runtime_epoch,
+                    "operation_id": ident.operation_id,
+                    "attempt_id": ident.attempt_id,
+                    "pid": ident.pid,
+                    "pgid": ident.pgid,
+                    "process_start_token": ident.process_start_token,
+                    "known_descendant_pids": list(ident.known_descendant_pids),
+                    "container_id": ident.container_id,
+                }
+                for _, ident in sorted(self._workers.items())
+            ],
+        }
+        tmp = self._state_path.with_suffix(".tmp")
+        write_private_file(tmp, (json.dumps(doc, sort_keys=True) + "\n").encode("utf-8"))
+        os.replace(tmp, self._state_path)
 
     def set_supervisor_reachable(self, reachable: bool) -> None:
         self._supervisor_reachable = reachable
+        self._persist_state()
 
     def set_worker_recovery_fault(
         self,
@@ -190,6 +253,7 @@ class ProcessSupervisorService:
             self._unreclaimable_containers.add(worker_id)
         else:
             self._unreclaimable_containers.discard(worker_id)
+        self._persist_state()
 
     def verify_and_isolate_epoch(
         self,
@@ -198,6 +262,7 @@ class ProcessSupervisorService:
         boot_id: str = "boot_2",
         grace_ms: int = 100,
     ) -> EpochIsolationProof:
+        self._load_state()
         if not self._supervisor_reachable:
             return EpochIsolationProof(
                 supervisor_ref=supervisor_ref,
@@ -227,6 +292,7 @@ class ProcessSupervisorService:
             elif not rep.container_reclaimed:
                 bad_containers.append(f"container:{wid}")
         isolated = len(residuals) == 0 and len(bad_containers) == 0
+        self._persist_state()
         return EpochIsolationProof(
             supervisor_ref=supervisor_ref,
             boot_id=boot_id,
@@ -234,6 +300,19 @@ class ProcessSupervisorService:
             residual_pids=tuple(residuals),
             unreclaimed_containers=tuple(bad_containers),
             supervisor_reachable=True,
+        )
+
+    def reclaim_all_for_epoch_recovery(
+        self,
+        *,
+        supervisor_ref: str = "sup_2",
+        boot_id: str = "boot_2",
+        grace_ms: int = 100,
+    ) -> EpochIsolationProof:
+        return self.verify_and_isolate_epoch(
+            supervisor_ref=supervisor_ref,
+            boot_id=boot_id,
+            grace_ms=grace_ms,
         )
 
     def register_worker(
@@ -262,6 +341,7 @@ class ProcessSupervisorService:
             container_id=container_id,
         )
         self._workers[worker_id] = ident
+        self._persist_state()
         return ident
 
     def on_ui_window_closed(self, ui_client_id: str) -> dict[str, object]:
@@ -333,7 +413,13 @@ class ProcessSupervisorService:
                         forced_sent = True
                     except ProcessLookupError:
                         pass
-            time.sleep(0.02)
+            kill_deadline = time.monotonic() + max(0.1, grace_ms / 1000)
+            while time.monotonic() < kill_deadline:
+                if not _pid_alive(ident.pid) and not any(
+                    _pid_alive(p) for p in ident.known_descendant_pids
+                ):
+                    break
+                time.sleep(0.01)
 
         live_residuals: list[int] = list(simulated_residual_pids)
         for check_pid in (ident.pid, *ident.known_descendant_pids):
@@ -344,6 +430,7 @@ class ProcessSupervisorService:
         isolated = len(live_residuals) == 0 and c_ok
         if isolated:
             self._workers.pop(worker_id, None)
+        self._persist_state()
 
         return WorkerReclaimReport(
             worker_id=worker_id,

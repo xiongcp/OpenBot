@@ -118,3 +118,41 @@ def test_real_posix_process_group_reclaim_pid_reuse_guard_and_unconfirmed_escape
     assert esc_report.old_domain_isolated is False
     assert esc_report.quarantine_required is True
     assert esc_report.new_dispatch_allowed is False
+
+
+def test_durable_execution_domain_persistence_and_cross_instance_epoch_reclamation(tmp_path):
+    import os
+
+    from openbot.tools.executors.supervision_port import _pid_alive
+
+    state_file = tmp_path / "execution_domain.json"
+    sup_old = ProcessSupervisorService(runtime_epoch="ep_1", state_path=state_file)
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"],
+        start_new_session=True,
+    )
+    try:
+        sup_old.register_worker(
+            worker_id="wrk_orphan",
+            operation_id="op_orphan",
+            attempt_id="att_orphan",
+            pid=proc.pid,
+            pgid=proc.pid,
+            process_start_token="tok_orphan_1",
+        )
+        assert state_file.is_file()
+        if sys.platform != "win32":
+            assert (os.lstat(state_file).st_mode & 0o077) == 0
+
+        # New supervisor instance on next boot loads execution_domain.json and reclaims process tree
+        sup_new = ProcessSupervisorService(runtime_epoch="ep_2", state_path=state_file)
+        proof = sup_new.reclaim_all_for_epoch_recovery(
+            supervisor_ref="sup_2", boot_id="boot_2", grace_ms=100
+        )
+        assert proof.old_domain_isolated is True
+        assert proof.residual_pids == ()
+        assert not _pid_alive(proc.pid)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)

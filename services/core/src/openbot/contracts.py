@@ -236,8 +236,11 @@ class SchemaRegistry:
             acyclic(node, set())
 
     @classmethod
-    def from_directory(cls, directory: Path) -> "SchemaRegistry":
-        return cls({p.name: strict_json(p.read_bytes()) for p in directory.glob("*.schema.json")})
+    def from_directory(cls, directory: Path | None = None) -> "SchemaRegistry":
+        from openbot.runtime_assets import resolve_contracts_dir
+
+        eff_dir = resolve_contracts_dir(directory)
+        return cls({p.name: strict_json(p.read_bytes()) for p in eff_dir.glob("*.schema.json")})
 
     def validate(self, name: str, raw: str | bytes) -> CanonicalDocument:
         if name not in self._schemas:

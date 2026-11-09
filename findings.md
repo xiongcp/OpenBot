@@ -25,3 +25,14 @@
 - The repository started as the OpenBot v1.2 engineering design package (96 tasks across M0–P2 and 52 component decisions in `components/catalog.json`).
 - Current host is Darwin arm64 with local CPython 3.12 and Docker Desktop 29.1.3.
 - Routine reversible local implementation, testing, and verification proceed continuously along the task DAG, while tasks requiring native Windows/Linux hosts or dedicated Feishu/cloud credentials record explicit blockers.
+
+## 2026-11-06 GA 基线核验
+
+远端 GitHub main、本地 HEAD 与 origin/main 同为 16aac6d449a8abceef7d2f9ea42467e91bcbe024；13 个用户未跟踪副本保留。已阅读新版 GA 任务卡、ADR、映射、证据模板。旧计划的 push 授权被本轮本地限定替代。
+
+- GA 当前入口审计：AgentRuntime 发布工作区工具和 demo MCP；浏览器请求链/ARIA/driver_outcome 仍为调用方输入，未见真实 Playwright 产品接线；多 Provider 模块存在不等于同一入口完整接线。AX、记忆、定时留作 POST_GA。详见 docs/capability-audit.json。
+- A1 生成器仅支持保守未验证状态，L1 候选 aggregator 之前禁止任何 VERIFIED；缺入口/任务/限制说明或类型错误拒绝。12 负测已 RED→GREEN。
+
+- 本轮继续核验：上批 source-manifest 全部匹配，远端 main 仍 16aac6d。daemon seed 固定 pri_test1/ses_test1，重启 context 固定构造；B2 将从受保护 SQLite 事务创建/加载随机本地身份，不改现有 migration。显式 profile/workspace 参数只保留非授权标签兼容。
+
+- B2 已接线随机持久身份与私有文件守卫，并修复安装适配器权限；两次真实进程、撤销和认证负测通过。B3 待解：CLI仍固定epoch，ProcessSupervisorService存在模拟隔离字段；ContainerReadTool真实创建/回收但缺持久create-intent与归属恢复链。单PID退出/现有boolean不证明旧执行域隔离；需先收紧合同再实现，不开启浏览器资格。

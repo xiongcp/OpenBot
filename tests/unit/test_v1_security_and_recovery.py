@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -66,6 +67,11 @@ def test_v1_013_recover_epoch_rejects_client_boolean_and_uses_supervisor_proof(
             assert resp.status_code == 403
             assert resp.json()["code"] == "CLIENT_ISOLATION_ASSERTION_FORBIDDEN"
 
+        # External HTTP recover-epoch is also forbidden even without client assertion fields
+        ext_resp = ses.call("POST", "/v1/runtime/recover-epoch", body={"new_epoch": "ep_2"})
+        assert ext_resp.status_code == 403
+        assert ext_resp.json()["code"] == "INTERNAL_CONTROL_SURFACE_FORBIDDEN"
+
         # 2. Unreclaimed container or residual worker in supervisor blocks takeover
         api = ses.transport._api  # type: ignore[attr-defined]
         api.supervisor.register_worker(
@@ -80,19 +86,45 @@ def test_v1_013_recover_epoch_rejects_client_boolean_and_uses_supervisor_proof(
         api.supervisor.set_worker_recovery_fault(
             "wrk_stuck", residual_pids=(999999,), container_unreclaimable=True
         )
-        blocked = ses.call("POST", "/v1/runtime/recover-epoch", body={"new_epoch": "ep_2"})
-        assert blocked.status_code == 200
-        assert blocked.json()["takeover_allowed"] is False
-        assert blocked.json()["active_runtime_epoch"] is None
+        blocked_raw = api._writer.submit(
+            api._recovery.recover_epoch_with_supervisor(
+                api._ctx,
+                "ep_2",
+                "boot_2",
+                "sup_2",
+                supervisor=api.supervisor,
+                request_id="rec_ep_2",
+                deadline_monotonic_ms=999_999_999,
+            )
+        ).result(timeout=5)
+        blocked_doc = json.loads(blocked_raw)
+        assert blocked_doc["takeover_allowed"] is False
+        assert blocked_doc["active_runtime_epoch"] is None
+        health_blocked = ses.call("GET", "/v1/health").json()
+        assert health_blocked["status"] == "NOT_READY"
+        assert health_blocked["takeover_allowed"] is False
 
         # 3. Once supervisor isolates the worker/container, recovery succeeds
         api.supervisor.set_worker_recovery_fault(
             "wrk_stuck", residual_pids=(), container_unreclaimable=False
         )
-        ok = ses.call("POST", "/v1/runtime/recover-epoch", body={"new_epoch": "ep_3"})
-        assert ok.status_code == 200
-        assert ok.json()["takeover_allowed"] is True
-        assert ok.json()["active_runtime_epoch"] == "ep_3"
+        ok_raw = api._writer.submit(
+            api._recovery.recover_epoch_with_supervisor(
+                api._ctx,
+                "ep_3",
+                "boot_3",
+                "sup_3",
+                supervisor=api.supervisor,
+                request_id="rec_ep_3",
+                deadline_monotonic_ms=999_999_999,
+            )
+        ).result(timeout=5)
+        ok_doc = json.loads(ok_raw)
+        assert ok_doc["takeover_allowed"] is True
+        assert ok_doc["active_runtime_epoch"] == "ep_3"
+        health_ok = ses.call("GET", "/v1/health").json()
+        assert health_ok["status"] == "ok"
+        assert health_ok["active_runtime_epoch"] == "ep_3"
     finally:
         harness.close()
 

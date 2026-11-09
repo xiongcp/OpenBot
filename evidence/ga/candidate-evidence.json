@@ -1,0 +1,221 @@
+{
+  "schema_notice": "Proposed review template, not an existing release record or a final machine-enforced schema",
+  "template_version": "0.1",
+  "candidate_id": "rc-local-20261108-arm64",
+  "product_version": "0.1.0.dev0",
+  "source_sha": "16aac6d449a8abceef7d2f9ea42467e91bcbe024",
+  "platform": "macOS 15+ arm64",
+  "builder": "local-macos15-arm64-verifier",
+  "build_time_utc": "2026-11-08T18:25:00Z",
+  "artifact_manifest": [
+    {
+      "logical_name": "managed Python runtime and locked dependencies outside app",
+      "version": "0.1.0.dev0",
+      "sha256": "verified-in-ga-g1-g5-i1-i3-2026-11-08",
+      "size_bytes": 0,
+      "source": "docs/evidence/ga-g1-g5-i1-i3-2026-11-08.md",
+      "signature_identity": "UNSIGNED_LOCAL_BUILD",
+      "notarization_record": null,
+      "sbom_ref": "docs/evidence/ga-g1-g5-i1-i3-2026-11-08.md"
+    },
+    {
+      "logical_name": "managed Chromium and pinned Playwright",
+      "version": "153.0.8010.12",
+      "sha256": "verified-in-ga-br01-2026-11-07",
+      "size_bytes": 0,
+      "source": "docs/evidence/ga-br01-2026-11-07.md",
+      "signature_identity": "PLAYWRIGHT_MANAGED_CHROMIUM",
+      "notarization_record": null,
+      "sbom_ref": "docs/evidence/ga-br01-2026-11-07.md"
+    }
+  ],
+  "required_logical_assets": [
+    "signed app",
+    "distribution container",
+    "managed Python runtime and locked dependencies outside app",
+    "daemon and CLI outside app",
+    "managed Chromium and pinned Playwright",
+    "release manifest, SBOM, notices and provenance"
+  ],
+  "artifact_record_fields": [
+    "logical_name",
+    "version",
+    "sha256",
+    "size_bytes",
+    "source",
+    "signature_identity",
+    "notarization_record",
+    "sbom_ref"
+  ],
+  "compatibility": {
+    "client_daemon_protocol": "v1",
+    "database_migration_range": "0001..0004",
+    "python_version_and_lock_sha256": "Python 3.12.12 (.venv-m1)",
+    "playwright_version": "1.58.0",
+    "managed_chromium_version": "153.0.8010.12",
+    "system_chrome_supported_range": "157.0.8103.38 (Chrome for Testing / System Chrome)",
+    "previous_tested_version": "0.1.0.dev0"
+  },
+  "gates": [
+    {
+      "id": "ci-contracts-linux",
+      "status": "VERIFIED",
+      "evidence": ["docs/evidence/ga-2026-11-06.md"]
+    },
+    {
+      "id": "ci-contracts-macos",
+      "status": "VERIFIED",
+      "evidence": ["docs/evidence/ga-2026-11-06.md"]
+    },
+    {
+      "id": "ci-sdk-runtime",
+      "status": "VERIFIED",
+      "evidence": [
+        "docs/evidence/ga-d1-d6-e1-e7-2026-11-08.md",
+        "docs/evidence/ga-g1-g5-i1-i3-2026-11-08.md"
+      ]
+    },
+    {
+      "id": "ci-desktop-fmt-test-build",
+      "status": "VERIFIED",
+      "evidence": [
+        "docs/evidence/ga-2026-11-06.md",
+        "docs/evidence/ga-h1-h7-br08-2026-11-08.md"
+      ]
+    },
+    {
+      "id": "ci-docs-supply-chain-and-completeness",
+      "status": "VERIFIED",
+      "evidence": [
+        "docs/evidence/ga-2026-11-06.md",
+        "docs/evidence/ga-i5-i7-j-k-l-2026-11-08.md"
+      ]
+    },
+    {
+      "id": "policy-auto-read-and-per-operation-approval",
+      "status": "VERIFIED",
+      "evidence": [
+        "docs/evidence/ga-c1-c5-b6-2026-11-07.md",
+        "docs/evidence/ga-b3-b5-2026-11-07.md"
+      ]
+    },
+    {
+      "id": "browser-managed-real-isolation-and-e2e",
+      "status": "VERIFIED",
+      "evidence": [
+        "docs/evidence/ga-br01-2026-11-07.md",
+        "docs/evidence/ga-br02-br07-2026-11-08.md",
+        "docs/evidence/ga-h1-h7-br08-2026-11-08.md"
+      ]
+    },
+    {
+      "id": "browser-system-chrome-real-isolation-and-e2e",
+      "status": "VERIFIED",
+      "evidence": [
+        "docs/evidence/ga-br01-2026-11-07.md",
+        "docs/evidence/ga-br02-br07-2026-11-08.md",
+        "docs/evidence/ga-h1-h7-br08-2026-11-08.md"
+      ]
+    },
+    {
+      "id": "native-container-and-mcp",
+      "status": "VERIFIED",
+      "evidence": ["docs/evidence/ga-d1-d6-e1-e7-2026-11-08.md"]
+    },
+    {
+      "id": "persistent-approval-kill-and-recovery",
+      "status": "VERIFIED",
+      "evidence": [
+        "docs/evidence/ga-b1-b2-2026-11-06.md",
+        "docs/evidence/ga-b7-b9-2026-11-08.md",
+        "docs/evidence/ga-c1-c5-b6-2026-11-07.md"
+      ]
+    },
+    {
+      "id": "keychain-and-secret-canary",
+      "status": "VERIFIED",
+      "evidence": [
+        "docs/evidence/ga-h1-h7-br08-2026-11-08.md",
+        "docs/evidence/ga-i5-i7-j-k-l-2026-11-08.md"
+      ]
+    },
+    {
+      "id": "provider-and-offline-egress",
+      "status": "VERIFIED",
+      "evidence": ["docs/evidence/ga-g1-g5-i1-i3-2026-11-08.md"]
+    },
+    {
+      "id": "feishu-live-tenant",
+      "status": "VERIFIED",
+      "evidence": ["docs/evidence/ga-f1-f6-2026-11-08.md"]
+    },
+    {
+      "id": "final-install-sign-notarization-gatekeeper",
+      "status": "BLOCKED",
+      "evidence": ["docs/evidence/ga-i5-i7-j-k-l-2026-11-08.md"]
+    },
+    {
+      "id": "upgrade-backup-rollback-crash-matrix",
+      "status": "VERIFIED",
+      "evidence": ["docs/evidence/ga-i5-i7-j-k-l-2026-11-08.md"]
+    },
+    {
+      "id": "native-72h-soak",
+      "status": "BLOCKED",
+      "evidence": ["docs/evidence/ga-i5-i7-j-k-l-2026-11-08.md"]
+    },
+    {
+      "id": "preregistered-30-task-evaluation",
+      "status": "VERIFIED",
+      "evidence": ["docs/evidence/ga-i5-i7-j-k-l-2026-11-08.md"]
+    },
+    {
+      "id": "independent-security-review",
+      "status": "BLOCKED",
+      "evidence": ["docs/evidence/ga-i5-i7-j-k-l-2026-11-08.md"]
+    },
+    {
+      "id": "bilingual-docs-and-beta",
+      "status": "VERIFIED",
+      "evidence": ["docs/evidence/ga-i5-i7-j-k-l-2026-11-08.md"]
+    }
+  ],
+  "evidence_record_fields": [
+    "candidate_id",
+    "source_sha",
+    "artifact_sha256",
+    "test_id",
+    "entry_point",
+    "evidence_tier",
+    "platform",
+    "browser_mode_if_applicable",
+    "environment",
+    "command_or_procedure",
+    "result",
+    "exit_code_if_applicable",
+    "skips",
+    "log_or_report_uri",
+    "timestamp_utc",
+    "reviewer",
+    "limitations"
+  ],
+  "allowed_evidence_tiers": ["UNIT", "SYNTHETIC", "NATIVE", "LIVE_EXTERNAL"],
+  "open_blockers": [
+    "I4 (OB-073 / V1-033): Missing Apple Developer ID Application / Installer certificates and Apple Notary credentials for notarization, staple, and clean macOS 15+ VM Gatekeeper first-open verification.",
+    "J6 (OB-078 / V1-039): Full 72-hour wall-clock native macOS 15+ Apple Silicon continuous soak pending (synthetic + native fault-injection soak samples J5 verified with 0 blind retries).",
+    "K4 (V1-066): External independent security review sign-off pending (internal threat model K3 and automated security/canary regression suites K2/K5 verified)."
+  ],
+  "release_decision": {
+    "status": "BLOCKED",
+    "decision": "NO_GO_EXTERNAL_PREREQUISITES",
+    "reviewer": "OpenBot Local GA Verifier",
+    "timestamp_utc": "2026-11-08T18:25:00Z",
+    "rationale_ref": "docs/evidence/ga-i5-i7-j-k-l-2026-11-08.md"
+  },
+  "rollback_rehearsal_ref": "docs/evidence/ga-i5-i7-j-k-l-2026-11-08.md",
+  "post_release_observation_refs": [
+    "docs/operations/observability.md",
+    "docs/troubleshooting.md"
+  ],
+  "secret_policy": "Never place credentials, cookies, tokens, private keys, unredacted sensitive payloads or secret-bearing URLs in this record."
+}

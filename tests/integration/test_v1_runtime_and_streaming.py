@@ -120,15 +120,12 @@ def test_v1_075_multi_tool_orchestration_search_read_propose_approve_apply(
     task = submit(local_api_env)
     try:
         runtime.start(task)
-        # Approve search, read, and apply_patch
-        for idx in range(3):
-            wait_for(
-                lambda n=idx + 1: len(
-                    [e for e in state.trace(task)["events"] if e["kind"] == "WAITING_APPROVAL"]
-                )
-                >= n
-            )
-            decide(local_api_env, state, task, "APPROVE")
+        # search and read auto-authorize via POLICY_ALLOW; approve apply_patch
+        wait_for(
+            lambda: len([e for e in state.trace(task)["events"] if e["kind"] == "WAITING_APPROVAL"])
+            >= 1
+        )
+        decide(local_api_env, state, task, "APPROVE")
         wait_for(lambda: any(e["kind"] == "RUN_FINISHED" for e in state.trace(task)["events"]))
         assert local_api_env[3].snapshot(local_api_env[1], task)["state"] == "SUCCEEDED"
         assert target_file.read_text(encoding="utf-8") == "MAX_WORKERS = 8\nLOG_LEVEL = 'INFO'\n"

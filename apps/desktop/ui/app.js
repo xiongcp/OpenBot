@@ -1,10 +1,15 @@
 import { emptyTrace, mergeTrace, effectStage, totals } from './projection.js';
 import { translate } from './i18n.js';
+import { buildMultiFileDiffModel, computeApprovalCountdown } from './diff_viewer.js';
+import { createReconciliationWizardState, validateReconciliationSubmission } from './reconcile_wizard.js';
+import { computeHierarchicalDagLayout } from './dag_layout.js';
+import { evaluateOnboardingState, evaluateGaOnboardingReadiness, validateKeychainSecretInput } from './onboarding.js';
 
 const $ = id => document.getElementById(id);
-let locale = 'zh-CN', snapshot = null, selectedTask = null, selectedEvent = null;
+let locale = 'zh-CN', theme = 'light', snapshot = null, selectedTask = null, selectedEvent = null;
 let trace = emptyTrace(), view = 'runs', connected = false, polling = false, busy = false;
 let preview = null, settingsDirty = false, renderedSettingsRevision = null, renderKey = '';
+let activeReconcileState = null;
 const t = key => translate(locale, key);
 const text = (id, value) => { $(id).textContent = value ?? '—'; };
 const el = (tag, value, cls) => { const node = document.createElement(tag); if (value != null) node.textContent = value; if (cls) node.className = cls; return node; };
@@ -45,19 +50,16 @@ function renderGraph() {
   const graph = $('graph'); graph.replaceChildren();
   $('timeline-list').replaceChildren();
   if (!trace.events.length) { graph.append(el('p', t(selectedTask && !trace.runId ? 'legacy' : 'noTrace'), 'graph-empty')); graph.style.height = '300px'; return; }
-  const width = Math.max(570, $('graph-scroll').clientWidth), columns = 3, card = 164;
-  const gap = (width - columns * card) / 4, rowHeight = 100;
-  const points = new Map();
+  const width = Math.max(570, $('graph-scroll').clientWidth), card = 164;
+  const dag = computeHierarchicalDagLayout(trace.events);
+  const points = new Map(dag.nodes.map(n => [n.id, { x: n.x, y: n.y }]));
+  const totalHeight = Math.max(300, (dag.maxDepth + 1) * 100 + 20);
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   const defs = document.createElementNS(svg.namespaceURI, 'defs'), marker = document.createElementNS(svg.namespaceURI, 'marker'), arrow = document.createElementNS(svg.namespaceURI, 'path');
   marker.setAttribute('id', 'causal-arrow'); marker.setAttribute('viewBox', '0 0 8 8'); marker.setAttribute('refX', '8'); marker.setAttribute('refY', '4'); marker.setAttribute('markerWidth', '5'); marker.setAttribute('markerHeight', '5'); marker.setAttribute('orient', 'auto'); arrow.setAttribute('d', 'M0 0 L8 4 L0 8'); arrow.setAttribute('fill', '#9bb58e'); marker.append(arrow); defs.append(marker); svg.append(defs);
-  svg.setAttribute('width', width); svg.setAttribute('height', Math.ceil(trace.events.length / 3) * rowHeight + 20); graph.append(svg);
-  trace.events.forEach((event, i) => {
-    const row = Math.floor(i / columns), col = row % 2 ? 2 - i % 3 : i % 3;
-    points.set(event.event_id, { x: gap + col * (card + gap), y: 22 + row * rowHeight });
-  });
-  for (const event of trace.events) {
-    const p = points.get(event.parent_event_id), q = points.get(event.event_id);
+  svg.setAttribute('width', width); svg.setAttribute('height', totalHeight); graph.append(svg);
+  for (const edge of dag.edges) {
+    const p = points.get(edge.from), q = points.get(edge.to);
     if (!p || !q) continue;
     const line = document.createElementNS(svg.namespaceURI, 'path');
     let path;
@@ -66,7 +68,7 @@ function renderGraph() {
     line.setAttribute('marker-end', 'url(#causal-arrow)'); line.setAttribute('d', path); line.setAttribute('fill', 'none'); line.setAttribute('stroke', '#b2c8a6'); line.setAttribute('stroke-width', '1.3'); svg.append(line);
   }
   trace.events.forEach((event, i) => {
-    const p = points.get(event.event_id), node = el('button', null, `graph-node ${effectStage(event)}`);
+    const p = points.get(event.event_id) || { x: 24, y: 22 + i * 100 }, node = el('button', null, `graph-node ${effectStage(event)}`);
     node.style.left = `${p.x}px`; node.style.top = `${p.y}px`;
     node.classList.toggle('active', event.event_id === selectedEvent);
     node.append(el('span', `STEP ${String(i + 1).padStart(2, '0')}`, 'ordinal'), el('strong', t(event.kind)), el('small', event.kind === 'WAITING_APPROVAL' ? '◇' : '•'));
@@ -74,7 +76,7 @@ function renderGraph() {
     const item = el('li'), button = el('button', `${new Date(event.occurred_at_ms).toLocaleTimeString()} · ${t(event.kind)}`);
     button.addEventListener('click', () => { selectedEvent = event.event_id; renderGraph(); renderDetails(); }); item.append(button); $('timeline-list').append(item);
   });
-  graph.style.height = `${Math.ceil(trace.events.length / 3) * rowHeight + 20}px`;
+  graph.style.height = `${totalHeight}px`;
 }
 function renderDetails() {
   const target = $('details'); target.replaceChildren();
@@ -107,16 +109,88 @@ function renderApprovals() {
   if (!approvals.length) list.append(el('p', t('noApprovals'), 'muted'));
   approvals.forEach(approval => {
     const card = el('article', null, 'panel approval-card');
-    card.append(el('h2', approval.tool_name), el('p', `${t('effect')}: ${approval.effect} · ${approval.data_class}`), el('p', approval.destination_summary), el('pre', approval.args_preview), el('p', approval.binding_hash));
-    const expired = Date.now() >= approval.expires_at_ms, controls = el('div', null, 'approval-actions');
+    const countdown = computeApprovalCountdown(approval.expires_at_ms, Date.now(), {
+      preconditionDrift: approval.precondition_drift,
+      truncated: approval.truncated,
+      approvable: approval.approvable,
+      dataClass: approval.data_class,
+      unapprovableReason: approval.unapprovable_reason,
+    });
+    const multiDiff = buildMultiFileDiffModel(approval, 'split');
+    card.append(
+      el('h2', approval.tool_name),
+      el('p', `${t('effect')}: ${approval.effect} · ${approval.data_class} · TTL: ${countdown.remainingSeconds}s`),
+      el('p', approval.destination_summary),
+      el('pre', approval.args_preview),
+      el('p', approval.binding_hash),
+    );
+    for (const fileItem of multiDiff.files) {
+      if (!fileItem.model.rows.length) continue;
+      const fileBox = el('div', null, 'diff-file');
+      const hdr = el('div', null, 'diff-file-header');
+      hdr.append(el('span', fileItem.path), el('span', `${fileItem.model.oldBadge} → ${fileItem.model.newBadge}`));
+      fileBox.append(hdr);
+      for (const row of fileItem.model.rows) {
+        fileBox.append(el('div', row.text, `diff-row ${row.kind}`));
+      }
+      card.append(fileBox);
+    }
+    if (countdown.approveDisabled && !countdown.expired) {
+      card.append(el('div', `${t('unapprovable_banner')} (${countdown.reason || 'UNAPPROVABLE'})`, 'notice'));
+    }
+    const controls = el('div', null, 'approval-actions');
     for (const decision of ['APPROVE','DENY']) {
-      const button = el('button', t(expired ? 'expired' : decision === 'APPROVE' ? 'approve' : 'deny'), decision === 'APPROVE' ? 'primary' : 'secondary');
-      button.disabled = expired || busy || !connected;
+      const isApprove = decision === 'APPROVE';
+      const button = el('button', t(countdown.expired ? 'expired' : isApprove ? 'approve' : 'deny'), isApprove ? 'primary' : 'secondary');
+      button.disabled = (isApprove ? countdown.approveDisabled : countdown.expired) || busy || !connected;
       button.addEventListener('click', () => action(async () => { await invoke('client_decide', { approvalId: approval.approval_id, decision, expectedVersion: approval.version, bindingHash: approval.binding_hash }); }));
       controls.append(button);
     }
     card.append(controls); list.append(card);
   });
+}
+function renderReconcile(run) {
+  const panel = $('reconcile-panel');
+  if (!panel) return;
+  const unkOp = run?.unknown_operations?.[0];
+  if (!unkOp) {
+    panel.hidden = true;
+    activeReconcileState = null;
+    return;
+  }
+  activeReconcileState = createReconciliationWizardState(unkOp);
+  panel.hidden = false;
+  text('reconcile-meta', `${activeReconcileState.operationId} · ${activeReconcileState.toolName} · v${activeReconcileState.expectedVersion} · ${unkOp.args_summary || ''}`);
+}
+function renderOnboarding() {
+  const box = $('onboarding-banner');
+  if (!box) return;
+  const health = snapshot?.health || {};
+  const basic = evaluateOnboardingState({
+    daemonAlive: connected,
+    workspaceBound: Boolean(snapshot?.settings),
+    credentialsConfigured: Boolean(health.credentials_configured),
+    doctorPassed: Boolean(connected && health.credentials_configured),
+  });
+  const ga = evaluateGaOnboardingReadiness({
+    os: 'Darwin',
+    arch: 'arm64',
+    macosMajor: 15,
+    externalRuntimeReady: connected,
+    browserMode: snapshot?.settings?.config?.browser_mode || 'managed_chromium',
+    managedChromiumReady: connected,
+    systemChromeCompatible: connected,
+    daemonAlive: connected,
+    workspaceBound: Boolean(snapshot?.settings),
+    credentialsConfigured: Boolean(health.credentials_configured),
+    safetyDrillCompleted: (snapshot?.runs?.runs?.length || 0) > 0,
+  });
+  if (basic.ready && ga.ready) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  box.textContent = `${t('onboarding_title')} · ${ga.currentStep}${ga.blockerCode ? ` (${ga.blockerCode})` : ''}`;
 }
 function renderSettings() {
   if (!snapshot) return;
@@ -125,7 +199,10 @@ function renderSettings() {
   if (settingsDirty || renderedSettingsRevision === settings.revision) return;
   for (const [key, value] of Object.entries(settings.config)) {
     const input = form.elements.namedItem(key);
-    if (typeof value === 'boolean') input.checked = value; else input.value = value;
+    if (!input) continue;
+    if (typeof value === 'boolean') input.checked = value;
+    else if (Array.isArray(value)) input.value = value.join(', ');
+    else input.value = value;
   }
   renderedSettingsRevision = settings.revision;
 }
@@ -141,8 +218,9 @@ function renderInventory() {
   }
 }
 function render(force = false) {
-  const key = JSON.stringify([locale, selectedTask, selectedEvent, trace.lastSeq, snapshot, connected]);
+  const key = JSON.stringify([locale, theme, selectedTask, selectedEvent, trace.lastSeq, snapshot, connected]);
   if (!force && key === renderKey) return; renderKey = key;
+  document.documentElement.dataset.theme = theme;
   localize(); mutationState();
   const runs = snapshot?.runs?.runs || [], run = runs.find(r => r.task_id === selectedTask);
   const taskList = $('task-list'); taskList.replaceChildren();
@@ -155,6 +233,8 @@ function render(force = false) {
   text('run-state', run ? t(run.state) : '—'); text('run-id', run?.run_id || '—');
   $('start-task').hidden = !run || run.state !== 'QUEUED' || !!run.run_id;
   renderPairing();
+  renderOnboarding();
+  renderReconcile(run);
   $('cancel-task').hidden = !run || ['SUCCEEDED','FAILED','CANCELLED','PARTIAL'].includes(run.state);
   text('run-notice', run?.state === 'RECONCILING' ? t('unknown') : trace.missingParents.length ? t('missing') : t('reconcile'));
   $('run-notice').hidden = !run?.requires_reconciliation && !trace.missingParents.length && run?.state !== 'RECONCILING';
@@ -207,17 +287,51 @@ $('cancel-task').addEventListener('click', () => action(async () => {
   const run = snapshot.runs.runs.find(r => r.task_id === selectedTask);
   await invoke('client_cancel', { taskId: selectedTask, expectedVersion: run.version });
 }));
+$('theme-toggle')?.addEventListener('click', () => {
+  theme = theme === 'dark' ? 'light' : 'dark';
+  render(true);
+});
 $('language').addEventListener('click', () => action(async () => {
   const p = await invoke('client_preview_settings', { expectedRevision: snapshot.settings.revision, config: { ...snapshot.settings.config, locale: locale === 'en' ? 'zh-CN' : 'en' } });
   await invoke('client_apply_settings', { preview: { ...p, confirm: true } });
 }));
+$('reconcile-form')?.addEventListener('submit', event => {
+  event.preventDefault();
+  action(async () => {
+    if (!activeReconcileState) return;
+    const validated = validateReconciliationSubmission({
+      operationId: activeReconcileState.operationId,
+      expectedVersion: activeReconcileState.expectedVersion,
+      outcome: $('reconcile-outcome').value,
+      evidenceContent: $('reconcile-evidence').value,
+    });
+    const artifactIds = [];
+    if (validated.outcome !== 'KEEP_UNKNOWN') {
+      const ev = await invoke('client_submit_evidence', {
+        operationId: validated.operationId,
+        content: validated.evidenceContent,
+      });
+      const artId = ev?.object_id || ev?.artifact_id;
+      if (artId) artifactIds.push(artId);
+    }
+    await invoke('client_reconcile_operation', {
+      operationId: validated.operationId,
+      expectedVersion: validated.expectedVersion,
+      outcome: validated.outcome,
+      evidenceArtifactIds: artifactIds,
+    });
+    $('reconcile-evidence').value = '';
+  });
+});
 $('settings-form').addEventListener('input', () => { settingsDirty = true; preview = null; $('settings-preview').hidden = true; });
 $('settings-form').addEventListener('submit', event => { event.preventDefault(); action(async () => {
-  const data = new FormData($('settings-form')), config = Object.fromEntries(['locale','model','mode','workspace_tools'].map(k => [k,data.get(k)]));
+  const data = new FormData($('settings-form')), config = Object.fromEntries(['locale','model','mode','workspace_tools','browser_mode'].map(k => [k,data.get(k)]));
   config.max_steps = Number(data.get('max_steps'));
+  const rawDoms = String(data.get('browser_allowed_domains') || '').trim();
+  config.browser_allowed_domains = rawDoms ? rawDoms.split(',').map(s => s.trim()).filter(Boolean) : [];
   for (const key of ['skill_enabled','mcp_enabled','feishu_enabled']) config[key] = data.has(key);
   preview = await invoke('client_preview_settings', { expectedRevision: snapshot.settings.revision, config });
-  text('settings-diff', preview.changes.map(k => `${t(k === 'max_steps' ? 'steps' : k)}: ${snapshot.settings.config[k]} → ${preview.config[k]}`).join('\n') || '—');
+  text('settings-diff', preview.changes.map(k => `${t(k === 'max_steps' ? 'steps' : k)}: ${JSON.stringify(snapshot.settings.config[k])} → ${JSON.stringify(preview.config[k])}`).join('\n') || '—');
   $('settings-preview').hidden = false;
 }); });
 $('apply-settings').addEventListener('click', () => action(async () => {
@@ -225,5 +339,30 @@ $('apply-settings').addEventListener('click', () => action(async () => {
   await invoke('client_apply_settings', { preview: { ...preview, confirm: true } });
   preview = null; settingsDirty = false; renderedSettingsRevision = null; $('settings-preview').hidden = true;
 }));
+$('secret-form')?.addEventListener('submit', event => {
+  event.preventDefault();
+  action(async () => {
+    const secretRef = $('secret-ref').value;
+    const rawValue = $('secret-value').value;
+    $('secret-value').value = '';
+    const provider = secretRef.startsWith('keychain:feishu:') || secretRef.startsWith('channel:feishu:') ? 'feishu' : (secretRef.split(':')[2] || secretRef.split(':')[1] || 'openai');
+    const checked = validateKeychainSecretInput({ provider, secretRef, secretValue: rawValue });
+    const res = await invoke('client_set_secret', { secretRef: checked.secretRef, secretValue: rawValue });
+    text('secret-status-note', `${checked.secretRef}: ${res.configured ? t('secret_configured') : t('secret_missing')} (${res.backend})`);
+  });
+});
+$('delete-secret')?.addEventListener('click', () => action(async () => {
+  const secretRef = $('secret-ref').value;
+  $('secret-value').value = '';
+  const res = await invoke('client_delete_secret', { secretRef });
+  text('secret-status-note', `${secretRef}: ${res.configured ? t('secret_configured') : t('secret_missing')}`);
+}));
+window.addEventListener('keydown', event => {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+    event.preventDefault();
+    $('goal').value = t('defaultGoal');
+    $('task-dialog').showModal();
+  }
+});
 window.addEventListener('resize', () => renderGraph());
 localize(); render(true); refresh(); setInterval(refresh, 1800);

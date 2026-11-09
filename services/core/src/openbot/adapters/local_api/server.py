@@ -16,9 +16,8 @@ from urllib.parse import parse_qs, urlsplit
 from openbot.adapters.local_api.client_routes import ClientRoutes
 from openbot.application.cancellation import CancellationService
 from openbot.application.dispatch import DispatchService
-from openbot.application.operations import ChallengeStore, OperationService
+from openbot.application.operations import ChallengeStore, OperationService, clock_now
 from openbot.application.recovery import RecoveryService
-from openbot.application.resources import ResourceRequest
 from openbot.application.state_machine import TaskStateService
 from openbot.artifacts.store import ArtifactStore
 from openbot.contracts import ContractError, SchemaRegistry, canonicalize, strict_json
@@ -131,6 +130,21 @@ class LocalControlApiServer:
     def supervisor(self) -> ProcessSupervisorService:
         return self._supervisor
 
+    def _active_epoch(self) -> str | None:
+        def query(db: sqlite3.Connection) -> str | None:
+            cfg = db.execute(
+                "SELECT active_runtime_epoch FROM profile_config WHERE singleton=1"
+            ).fetchone()
+            if not cfg or cfg[0] is None:
+                return None
+            epoch = str(cfg[0])
+            inst = db.execute(
+                "SELECT state FROM runtime_instances WHERE runtime_epoch=?", (epoch,)
+            ).fetchone()
+            return epoch if inst == ("ACTIVE",) else None
+
+        return self._writer.read(query)
+
     def _authenticate(self, req: ApiRequest) -> tuple[TokenGrant | None, ApiResponse | None]:
         # 1. Loopback IP check & proxy header rejection
         if req.client_ip not in _LOOPBACK_IPS:
@@ -175,6 +189,7 @@ class LocalControlApiServer:
             "/v1/feishu/config",
             "/v1/feishu/events",
             "/v1/feishu/health",
+            "/v1/feishu/callbacks",
         }:
             return _json_resp(403, {"code": "GATEWAY_SCOPE_FORBIDDEN"})
 
@@ -187,6 +202,21 @@ class LocalControlApiServer:
 
         try:
             if self._client is not None:
+                if (
+                    req.method == "POST"
+                    and re.fullmatch(r"/v1/client/tasks/([A-Za-z0-9_-]+)/start", req.path)
+                    and self._active_epoch() is None
+                ):
+                    return _json_resp(
+                        409,
+                        {
+                            "code": "DAEMON_NOT_READY",
+                            "message": (
+                                "Old execution domain is not isolated; "
+                                "daemon is NOT_READY for new execution"
+                            ),
+                        },
+                    )
                 result = self._client.handle(
                     method=req.method,
                     path=req.path,
@@ -200,9 +230,15 @@ class LocalControlApiServer:
                 if result is not None:
                     return _json_resp(*result)
             if req.method == "GET" and req.path == "/v1/health":
+                active_epoch = self._active_epoch()
                 return _json_resp(
                     200,
-                    {"status": "ok", "profile_id": self._profile_id},
+                    {
+                        "status": "ok" if active_epoch is not None else "NOT_READY",
+                        "profile_id": self._profile_id,
+                        "active_runtime_epoch": active_epoch,
+                        "takeover_allowed": active_epoch is not None,
+                    },
                 )
 
             if req.method == "POST" and req.path == "/v1/tasks":
@@ -219,12 +255,24 @@ class LocalControlApiServer:
                 if grant.scope != "owner_cli":
                     return _json_resp(403, {"code": "OWNER_SCOPE_ONLY"})
                 body_doc = dict(strict_json(req.body))
+                target_state = str(body_doc["target_state"])
+                if target_state == "RUNNING" and self._active_epoch() is None:
+                    return _json_resp(
+                        409,
+                        {
+                            "code": "DAEMON_NOT_READY",
+                            "message": (
+                                "Old execution domain is not isolated; "
+                                "daemon is NOT_READY for new execution"
+                            ),
+                        },
+                    )
                 raw = self._writer.submit(
                     self._tasks.command(
                         self._ctx,
                         m_trans.group(1),
                         int(body_doc["expected_version"]),
-                        str(body_doc["target_state"]),
+                        target_state,
                         f"api_trans:{idem_key}",
                         deadline,
                     )
@@ -246,6 +294,17 @@ class LocalControlApiServer:
 
             m_resume = re.fullmatch(r"/v1/tasks/([A-Za-z0-9_-]+)/resume", req.path)
             if req.method == "POST" and m_resume:
+                if self._active_epoch() is None:
+                    return _json_resp(
+                        409,
+                        {
+                            "code": "DAEMON_NOT_READY",
+                            "message": (
+                                "Old execution domain is not isolated; "
+                                "daemon is NOT_READY for new execution"
+                            ),
+                        },
+                    )
                 body_doc = dict(strict_json(req.body))
                 raw = self._writer.submit(
                     self._tasks.resume_reconciled(
@@ -274,6 +333,13 @@ class LocalControlApiServer:
 
             m_dec = re.fullmatch(r"/v1/approvals/([A-Za-z0-9_-]+)/decide", req.path)
             if req.method == "POST" and m_dec:
+                if self._client is not None and req.body:
+                    body_doc = dict(strict_json(req.body))
+                    if body_doc.get("decision") == "APPROVE":
+                        prev = self._client.preview(m_dec.group(1))
+                        if not prev.get("approvable", True):
+                            reason = prev.get("unapprovable_reason", "UNAPPROVABLE")
+                            raise PermissionError(f"APPROVAL_UNAPPROVABLE:{reason}")
                 raw = self._approvals.decide(
                     self._ctx, m_dec.group(1), req.body, f"api_decide:{idem_key}", deadline
                 )
@@ -282,6 +348,17 @@ class LocalControlApiServer:
             if req.method == "POST" and req.path == "/v1/operations/propose":
                 if grant.scope != "owner_cli":
                     return _json_resp(403, {"code": "OWNER_SCOPE_ONLY"})
+                if self._active_epoch() is None:
+                    return _json_resp(
+                        409,
+                        {
+                            "code": "DAEMON_NOT_READY",
+                            "message": (
+                                "Old execution domain is not isolated; "
+                                "daemon is NOT_READY for new execution"
+                            ),
+                        },
+                    )
                 body_doc = dict(strict_json(req.body))
                 raw = self._operations.propose(
                     self._ctx,
@@ -306,80 +383,37 @@ class LocalControlApiServer:
                 return self._handle_operation_snapshot(m_op.group(1))
 
             m_claim = re.fullmatch(r"/v1/operations/([A-Za-z0-9_-]+)/claim", req.path)
-            if req.method == "POST" and m_claim and self._dispatcher is not None:
-                if grant.scope != "owner_cli":
-                    return _json_resp(403, {"code": "OWNER_SCOPE_ONLY"})
-                body_doc = dict(strict_json(req.body)) if req.body else {}
-                raw = self._writer.submit(
-                    self._dispatcher.claim(
-                        self._ctx,
-                        m_claim.group(1),
-                        str(body_doc.get("runtime_epoch", "ep_1")),
-                        str(body_doc.get("executor_id", "exec_1")),
-                        [
-                            ResourceRequest(
-                                "WORKSPACE",
-                                self._ctx.workspace_id,
-                                expected_generation=int(body_doc.get("expected_generation", 1)),
-                            )
-                        ],
-                        int(body_doc.get("lease_ttl_ms", 30_000)),
-                        f"api_claim:{idem_key}",
-                        deadline,
-                    )
-                ).result(timeout=5)
-                return ApiResponse(200, raw)
-
             m_disp = re.fullmatch(r"/v1/operations/([A-Za-z0-9_-]+)/dispatch", req.path)
-            if req.method == "POST" and m_disp and self._dispatcher is not None:
-                if grant.scope != "owner_cli":
-                    return _json_resp(403, {"code": "OWNER_SCOPE_ONLY"})
-                body_doc = dict(strict_json(req.body))
-                raw = self._writer.submit(
-                    self._dispatcher.begin_dispatch(
-                        self._ctx,
-                        m_disp.group(1),
-                        str(body_doc["attempt_id"]),
-                        str(body_doc.get("runtime_epoch", "ep_1")),
-                        str(body_doc.get("executor_id", "exec_1")),
-                        f"api_disp:{idem_key}",
-                        deadline,
-                    )
-                ).result(timeout=5)
-                return ApiResponse(200, raw)
-
-            if req.method == "POST" and req.path == "/v1/runtime/recover-epoch":
-                if grant.scope != "owner_cli":
-                    return _json_resp(403, {"code": "OWNER_SCOPE_ONLY"})
-                body_doc = dict(strict_json(req.body))
-                forbidden_keys = {"old_epoch_isolated", "fencing_proof", "executor_result"} & set(
-                    body_doc
+            if req.method == "POST" and (
+                m_claim or m_disp or req.path == "/v1/runtime/recover-epoch"
+            ):
+                if req.body:
+                    body_doc = dict(strict_json(req.body))
+                    forbidden_keys = {
+                        "old_epoch_isolated",
+                        "fencing_proof",
+                        "executor_result",
+                    } & set(body_doc)
+                    if forbidden_keys:
+                        return _json_resp(
+                            403,
+                            {
+                                "code": "CLIENT_ISOLATION_ASSERTION_FORBIDDEN",
+                                "forbidden_fields": sorted(forbidden_keys),
+                                "surface": "INTERNAL_CONTROL_SURFACE_FORBIDDEN",
+                            },
+                        )
+                return _json_resp(
+                    403,
+                    {
+                        "code": "INTERNAL_CONTROL_SURFACE_FORBIDDEN",
+                        "message": (
+                            "Runtime epoch recovery, operation claim, and dispatch are "
+                            "internal daemon/supervisor operations and are forbidden on "
+                            "external HTTP routes."
+                        ),
+                    },
                 )
-                if forbidden_keys:
-                    return _json_resp(
-                        403,
-                        {
-                            "code": "CLIENT_ISOLATION_ASSERTION_FORBIDDEN",
-                            "forbidden_fields": sorted(forbidden_keys),
-                        },
-                    )
-                boot_id = str(body_doc.get("boot_id", "boot_2"))
-                sup_ref = str(body_doc.get("supervisor_ref", "sup_2"))
-                proof = self._supervisor.verify_and_isolate_epoch(
-                    supervisor_ref=sup_ref, boot_id=boot_id
-                )
-                raw = self._writer.submit(
-                    self._recovery.recover_epoch(
-                        self._ctx,
-                        str(body_doc["new_epoch"]),
-                        boot_id,
-                        sup_ref,
-                        old_epoch_isolated=proof.old_domain_isolated,
-                        request_id=f"api_recep:{idem_key}",
-                        deadline_monotonic_ms=deadline,
-                    )
-                ).result(timeout=5)
-                return ApiResponse(200, raw)
 
             m_ev = re.fullmatch(r"/v1/operations/([A-Za-z0-9_-]+)/evidence", req.path)
             if req.method == "POST" and m_ev:
@@ -438,6 +472,7 @@ class LocalControlApiServer:
                 "status": str(row[1]),
                 "version": int(row[2]) + 1,
                 "binding_hash": "sha256:" + str(row[3]),
+                "preview_hash": "sha256:" + str(row[3]),
                 "expires_at_ms": int(row[4]),
                 "tool_name": str(row[7]),
                 "effect": "EXTERNAL_WRITE",
@@ -446,6 +481,9 @@ class LocalControlApiServer:
                 "resource_summary": str(row[6]),
                 "args_preview": "[REDACTED_SECRET]" if raw_dc == "SECRET" else "preview",
                 "truncated": False,
+                "files": [],
+                "approvable": str(row[1]) == "PENDING",
+                "unapprovable_reason": None if str(row[1]) == "PENDING" else "NOT_PENDING",
             }
 
         preview = self._writer.read(query)
@@ -463,7 +501,7 @@ class LocalControlApiServer:
             return str(row[0]), int(row[1])
 
         status, expires_at = self._writer.read(query)
-        now = time.time_ns() // 1_000_000
+        now = clock_now().utc_ms
         if status != "PENDING" or now >= expires_at:
             return _json_resp(409, {"code": "APPROVAL_NOT_PENDING_OR_EXPIRED"})
         nonce = self._challenges.get(approval_id)

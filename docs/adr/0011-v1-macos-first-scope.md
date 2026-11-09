@@ -14,3 +14,7 @@ OpenBot's original v1.2 engineering design (`OB-001`..`OB-096`) defines a three-
 ## Consequences
 - Every public capability claim in `README.md`, `docs/project-status.json`, and `apps/website` is bound to verified platform and provenance evidence (`SOURCE`, `SYNTHETIC`, `NATIVE`, `LIVE_EXTERNAL`).
 - Passing `contracts` on Windows or Linux never generates a `supported` native product claim.
+
+## 2026-11-06 GA amendment / GA 补充
+
+用户确认 GA 仅 macOS 15+ Apple Silicon。Browser both（默认独立 managed Chromium + Playwright、兼容 system Chrome）为 GA 必需，两模式均用 OpenBot 专用 profile，禁止读取个人 Chrome 登录数据。Python、venv、依赖不进入 .app，由安装器外置管理；普通用户无需开发环境。范围内且 policy 允许的只读免人工审批，写/执行/浏览器潜在副作用逐操作审批，密钥经设置专用安全通道。原 Context 的历史 CI/资格措辞不构成当前候选证据，现行能力状态遵循 ADR-0015；AX/记忆/定时不纳入 GA。

@@ -1,3 +1,14 @@
+# Current GA implementation status (2026-11-06)
+
+GA targets macOS 15+ Apple Silicon. Both managed Chromium + Playwright (default) and system Chrome require dedicated OpenBot profiles, without personal Chrome login data. The installer manages Python, venv and dependencies outside .app; normal users need no development environment. Policy-authorized reads within scope need no human approval; writes, execution and consequential browser actions require approval per operation. Secrets use a dedicated settings channel.
+
+Workspace/model/Broker/demo MCP paths and basic Tauri views are partially wired. Durable recovery, settings-to-Keychain, real browser isolation in both modes, Feishu round trips and signed installation still need qualification. Current status is **NOT_QUALIFIED**. See [generated capability status](docs/project-status.md), [entry-point audit](docs/capability-audit.json) and [local GA evidence](docs/evidence/ga-2026-11-06.md). Code presence, synthetic tests and native release qualification are separate facts.
+
+All OB/V1 identifiers and historical states remain unchanged. GA uses the A–L/BR task DAG. The design package and November 5 checkpoints below are historical references, not current GA acceptance. Native AX, memory, scheduling and other platforms are post-GA.
+
+---
+## Historical design and handoff (original text preserved)
+
 # OpenBot engineering design and implementation handoff
 
 [中文](README.md) | [English](README.en.md)

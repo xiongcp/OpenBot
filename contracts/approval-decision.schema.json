@@ -18,6 +18,9 @@
     "expected_binding_hash": {
       "$ref": "./common.schema.json#/$defs/Hash"
     },
+    "expected_preview_hash": {
+      "$ref": "./common.schema.json#/$defs/Hash"
+    },
     "expected_version": {
       "type": "integer",
       "minimum": 1

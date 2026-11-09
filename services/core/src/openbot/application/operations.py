@@ -5,7 +5,7 @@ import re
 import secrets
 import sqlite3
 import time
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from openbot.contracts import (
     CanonicalDocument,
@@ -150,9 +150,15 @@ class OperationService:
         destination: dict[str, Any],
         request_id: str,
         deadline_monotonic_ms: int,
+        *,
+        ttl_ms: int | None = None,
+        authorization_kind: Literal["APPROVAL", "POLICY_ALLOW"] = "APPROVAL",
     ) -> bytes:
         if context.channel != "local":
             raise PermissionError("Only the local internal proposal boundary is available")
+        effective_ttl_ms = PROPOSAL_TTL_MS if ttl_ms is None else int(ttl_ms)
+        if effective_ttl_ms <= 0 or authorization_kind not in {"APPROVAL", "POLICY_ALLOW"}:
+            raise ValueError("Invalid proposal ttl_ms or authorization_kind")
         args = CanonicalDocument.create(strict_json(raw_args))
         snapshot = CanonicalDocument.create(resource_snapshot)
         target = CanonicalDocument.create(destination)
@@ -173,6 +179,7 @@ class OperationService:
                     "session": context.session_id,
                     "identity": context.identity_epoch,
                     "surface": context.source_scope,
+                    "authorization_kind": authorization_kind,
                 }
             )
         ).hexdigest()
@@ -227,6 +234,8 @@ class OperationService:
         SchemaRegistry({"args.schema.json": manifest["input_schema"]}).validate(
             "args.schema.json", args.canonical
         )
+        if authorization_kind == "POLICY_ALLOW" and manifest.get("effect") != "READ":
+            raise PermissionError("POLICY_ALLOW is restricted to READ operations")
         issued = clock_now()
         operation_id, approval_id = "op_" + secrets.token_hex(16), "apr_" + secrets.token_hex(16)
         nonce = secrets.token_urlsafe(32).encode()
@@ -252,7 +261,7 @@ class OperationService:
             "destination": target.value(),
             "policy_version": "policy-" + str(reviewed[3]),
             "identity_epoch": context.identity_epoch,
-            "expires_at_ms": issued.utc_ms + PROPOSAL_TTL_MS,
+            "expires_at_ms": issued.utc_ms + effective_ttl_ms,
             "approval_nonce_hash": "sha256:" + nonce_hash,
             "provider_idempotency_key": "provider_" + secrets.token_hex(16)
             if manifest["retry_class"] == "PROVIDER_IDEMPOTENT"
@@ -272,8 +281,9 @@ class OperationService:
                 "authority_instance": issued.boot_id,
             }
         ).decode()
-        # Protected store I/O happens before the DB transaction; crash orphans grant no authority.
-        self._challenges.put(approval_id, nonce)
+        if authorization_kind == "APPROVAL":
+            # Protected store I/O happens before the DB transaction; orphans grant no authority.
+            self._challenges.put(approval_id, nonce)
 
         def apply(db: sqlite3.Connection) -> bytes:
             state, version, cancelled = task_record(db, context, task_id)
@@ -290,13 +300,16 @@ class OperationService:
             ordinal = db.execute(
                 "SELECT coalesce(max(ordinal),0)+1 FROM operations WHERE task_id=?", (task_id,)
             ).fetchone()[0]
+            op_initial_state = (
+                "READY" if authorization_kind == "POLICY_ALLOW" else "AWAITING_APPROVAL"
+            )
             db.execute(
                 "INSERT INTO operations(operation_id,task_id,ordinal,requested_by,workspace_id,"
                 "workspace_generation,tool_id,tool_version,tool_manifest_digest,canonical_args_json,"
                 "resource_snapshot_json,destination_json,data_class,authorization_kind,policy_version,"
                 "identity_epoch,authorization_expires_at,binding_hash,retry_class,provider_idempotency_key,"
                 "state,created_at,updated_at,proposal_canonical_json) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'APPROVAL',?,?,?,?,?,?,'AWAITING_APPROVAL',?,?,?)",
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     operation_id,
                     task_id,
@@ -311,17 +324,42 @@ class OperationService:
                     snapshot.canonical.decode(),
                     target.canonical.decode(),
                     data_class,
+                    authorization_kind,
                     reviewed[3],
                     context.identity_epoch,
                     body["expires_at_ms"],
                     body["binding_hash"][7:],
                     manifest["retry_class"],
                     body["provider_idempotency_key"],
+                    op_initial_state,
                     issued.utc_ms,
                     now,
                     doc.canonical.decode(),
                 ),
             )
+            if authorization_kind == "POLICY_ALLOW":
+                advance_task(db, task_id, version, state, now)
+                receipt: dict[str, Any] = {
+                    "task_id": task_id,
+                    "state": state,
+                    "version": version + 1,
+                    "operation_id": operation_id,
+                    "authorization_kind": "POLICY_ALLOW",
+                    "operation_state": "READY",
+                    "binding_hash": body["binding_hash"],
+                    "policy_version": body["policy_version"],
+                }
+                emit_state(
+                    db,
+                    context,
+                    receipt,
+                    request_id,
+                    fingerprint,
+                    "OPERATION_POLICY_ALLOWED",
+                    now,
+                    operation_id,
+                )
+                return canonicalize(receipt)
             db.execute(
                 "INSERT INTO approvals(approval_id,operation_id,allowed_actor_id,actor_scope_json,"
                 "binding_hash,nonce_hash,requested_at,expires_at) VALUES(?,?,?,?,?,?,?,?)",

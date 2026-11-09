@@ -12,6 +12,11 @@ class RuntimeBudget:
     def __init__(self, writer: Writer, context: InboundContext, task_id: str):
         self.writer, self.context, self.task_id = writer, context, task_id
         self.service = BudgetService(writer)
+        self.cached_tokens_by_ref: dict[str, int] = {}
+
+    def record_cached_tokens(self, request_id: str, cached_tokens: int) -> None:
+        if cached_tokens >= 0:
+            self.cached_tokens_by_ref[request_id] = int(cached_tokens)
 
     def reserve(self, request_id: str, units: int) -> None:
         cmd = self.service.reserve(

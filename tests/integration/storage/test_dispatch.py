@@ -435,3 +435,194 @@ def test_consumed_grant_never_revives_and_only_recovery_ticket_creates_new_attem
                 recovery_ticket=expired_ticket,
             )
         ).result(5)
+
+
+@pytest.mark.parametrize(
+    "drift_kind",
+    [
+        "task_cancelled",
+        "auth_expired",
+        "epoch_changed",
+        "policy_drift",
+        "workspace_generation_drift",
+        "file_hash_drift",
+    ],
+)
+def test_historical_claim_and_dispatch_idempotency_cannot_bypass_live_preconditions(
+    dispatch_env, drift_kind: str, monkeypatch: pytest.MonkeyPatch
+):
+    path, context, writer, inbox, tasks, ops, approvals, _, dispatcher, challenges = dispatch_env
+    payload = json.dumps(
+        {
+            "workspace_id": "wsp_test1",
+            "goal": f"goal-hist-{drift_kind}",
+            "network_mode": "OFFLINE",
+        }
+    )
+    task_id = json.loads(
+        inbox.submit(context, f"evt-hist-{drift_kind}", payload, _deadline()).result(5)
+    )["task_id"]
+    writer.submit(
+        tasks.command(context, task_id, 0, "RUNNING", f"run-hist-{drift_kind}", _deadline())
+    ).result(5)
+
+    file_digest = "sha256:" + ("a" * 64)
+    proposed = json.loads(
+        ops.propose(
+            context,
+            task_id,
+            "provider.send",
+            '{"body":"hello"}',
+            {
+                "workspace_generation": 1,
+                "files": [{"relative_path": "a.txt", "sha256": file_digest}],
+            },
+            "WORKSPACE",
+            {"kind": "LOCAL", "resource_ref": context.workspace_id},
+            f"prop-hist-{drift_kind}",
+            _deadline(),
+        )
+    )
+    op_id, apr_id = proposed["operation_id"], proposed["approval_id"]
+    nonce = challenges.get(apr_id).decode()
+    approvals.decide(
+        context,
+        apr_id,
+        json.dumps(
+            {
+                "expected_version": 1,
+                "expected_binding_hash": proposed["binding_hash"],
+                "decision": "APPROVE",
+                "nonce": nonce,
+            }
+        ),
+        f"apr-hist-{drift_kind}",
+        _deadline(),
+    )
+    writer.submit(
+        tasks.command(context, task_id, 3, "RUNNING", f"run2-hist-{drift_kind}", _deadline())
+    ).result(5)
+
+    resources = [ResourceRequest("WORKSPACE", "wsp_test1", expected_generation=1)]
+    claim_req_id = f"claim-hist-{drift_kind}"
+    claimed = json.loads(
+        writer.submit(
+            dispatcher.claim(
+                context,
+                op_id,
+                "ep_1",
+                "exec_1",
+                resources,
+                30_000,
+                claim_req_id,
+                _deadline(),
+                observed_file_hashes={"a.txt": file_digest},
+            )
+        ).result(5)
+    )
+    att_id = claimed["attempt_id"]
+
+    # Read-only historical query returns committed receipt with dispatch_permitted=False
+    hist_claim = dispatcher.lookup_historical_receipt(context, claim_req_id)
+    assert hist_claim is not None
+    assert hist_claim["dispatch_permitted"] is False
+    assert hist_claim["historical_receipt"]["attempt_id"] == att_id
+
+    disp_req_id = f"disp-hist-{drift_kind}"
+    writer.submit(
+        dispatcher.begin_dispatch(
+            context,
+            op_id,
+            att_id,
+            "ep_1",
+            "exec_1",
+            disp_req_id,
+            _deadline(),
+            observed_file_hashes={"a.txt": file_digest},
+        )
+    ).result(5)
+    hist_disp = dispatcher.lookup_historical_receipt(context, disp_req_id)
+    assert hist_disp is not None
+    assert hist_disp["dispatch_permitted"] is False
+
+    # Mutate live state after initial claim/begin_dispatch
+    observed_hashes = {"a.txt": file_digest}
+    if drift_kind == "task_cancelled":
+        writer.submit(
+            tasks.cancel(context, task_id, 4, f"cancel-hist-{drift_kind}", _deadline())
+        ).result(5)
+    elif drift_kind == "auth_expired":
+        import openbot.application.dispatch as dispatch_mod
+        from openbot.domain.clock import ClockSnapshot
+
+        orig_clock = dispatch_mod.clock_now()
+        monkeypatch.setattr(
+            dispatch_mod,
+            "clock_now",
+            lambda: ClockSnapshot(
+                orig_clock.utc_ms + 120_000,
+                orig_clock.monotonic_ms + 120_000,
+                orig_clock.boot_id,
+            ),
+        )
+    elif drift_kind == "epoch_changed":
+        db = connect(path)
+        db.execute(
+            "UPDATE runtime_instances SET state='STOPPED',ended_at=2000 WHERE runtime_epoch='ep_1'"
+        )
+        db.execute(
+            "INSERT INTO runtime_instances("
+            "runtime_epoch,boot_id,supervisor_ref,state,started_at,heartbeat_at) "
+            "VALUES('ep_2','boot_2','sup_2','ACTIVE',2000,2000)"
+        )
+        db.execute(
+            "UPDATE profile_config SET active_runtime_epoch='ep_2',version=version+1 "
+            "WHERE singleton=1"
+        )
+        db.close()
+    elif drift_kind == "policy_drift":
+        db = connect(path)
+        db.execute("INSERT INTO policy_revisions VALUES(2,?,'{}',2000,2000)", ("b" * 64,))
+        db.execute("UPDATE profile_config SET policy_version=2,version=version+1 WHERE singleton=1")
+        db.close()
+    elif drift_kind == "workspace_generation_drift":
+        db = connect(path)
+        db.execute(
+            "UPDATE workspaces SET generation=2,version=version+1 WHERE workspace_id='wsp_test1'"
+        )
+        db.close()
+    elif drift_kind == "file_hash_drift":
+        observed_hashes = {"a.txt": "sha256:" + ("f" * 64)}
+
+    # Re-submitting historical claim or begin_dispatch request_id for execution MUST fail!
+    with pytest.raises(PermissionError):
+        writer.submit(
+            dispatcher.claim(
+                context,
+                op_id,
+                "ep_1",
+                "exec_1",
+                resources,
+                30_000,
+                claim_req_id,
+                _deadline(),
+                observed_file_hashes=observed_hashes,
+            )
+        ).result(5)
+
+    with pytest.raises(PermissionError):
+        writer.submit(
+            dispatcher.begin_dispatch(
+                context,
+                op_id,
+                att_id,
+                "ep_1",
+                "exec_1",
+                disp_req_id,
+                _deadline(),
+                observed_file_hashes=observed_hashes,
+            )
+        ).result(5)
+
+    # Read-only historical lookup remains available for audit without granting execution permission
+    assert dispatcher.lookup_historical_receipt(context, disp_req_id)["dispatch_permitted"] is False

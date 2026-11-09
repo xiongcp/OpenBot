@@ -934,8 +934,8 @@ def test_default_factory_completes_search_read_propose_apply_chain(
     assert interrupted == []
     assert local_api_env[3].snapshot(local_api_env[1], task)["state"] == "SUCCEEDED"
     assert target.read_text() == "status = new\n"
-    # search, read and apply each needed their own one-time approval; propose is staging only.
-    assert len(approved) == 3
+    # search and read are POLICY_ALLOW; apply_patch needs approval; propose is staging only.
+    assert len(approved) == 1
     assert len(payloads) == 5
     for payload in payloads[1:]:
         # Tool results reach the model unaltered; no injected "stop calling tools" instruction.
@@ -977,9 +977,8 @@ def test_default_factory_rejected_apply_writes_nothing(local_api_env, tmp_path, 
 
     try:
         runtime.start(task)
-        for decision in ("APPROVE", "APPROVE", "DENY"):  # search, read, then the write
-            seen.add(wait_for(next_approval, timeout=8))
-            decide(local_api_env, state, task, decision)
+        seen.add(wait_for(next_approval, timeout=8))
+        decide(local_api_env, state, task, "DENY")  # search and read auto-authorize; deny write
         wait_for(
             lambda: any(e["kind"] == "RUN_INTERRUPTED" for e in state.trace(task)["events"]),
             timeout=8,
@@ -1370,13 +1369,11 @@ def test_empty_subpath_means_workspace_root(local_api_env, tmp_path, monkeypatch
         runtime.start(task)
         wait_for(
             lambda: any(
-                e["kind"] in {"WAITING_APPROVAL", "RUN_INTERRUPTED"}
-                for e in all_events(state, task)
+                e["kind"] in {"RUN_FINISHED", "RUN_INTERRUPTED"} for e in all_events(state, task)
             )
         )
         interrupted = [e["data"] for e in all_events(state, task) if e["kind"] == "RUN_INTERRUPTED"]
         assert interrupted == []
-        decide(local_api_env, state, task)
         wait_for(lambda: local_api_env[3].snapshot(local_api_env[1], task)["state"] == "SUCCEEDED")
     finally:
         runtime.close()
@@ -1400,7 +1397,6 @@ def test_reading_a_large_file_truncates_the_model_view_instead_of_failing(
     configure_budget(local_api_env, task, limit=4_000_000)
     try:
         runtime.start(task)
-        decide(local_api_env, state, task)
         wait_for(
             lambda: any(
                 e["kind"] in {"RUN_FINISHED", "RUN_INTERRUPTED"} for e in all_events(state, task)

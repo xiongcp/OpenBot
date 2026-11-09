@@ -1,12 +1,14 @@
 """One-way approval decisions. Approval does not execute an operation."""
 
+import difflib
 import hashlib
 import hmac
 import sqlite3
 import time
+from pathlib import Path
+from typing import Any
 
 from openbot.application.operations import (
-    PROPOSAL_TTL_MS,
     ChallengeStore,
     advance_task,
     clock_now,
@@ -18,11 +20,64 @@ from openbot.contracts import SchemaRegistry, canonicalize, strict_json
 from openbot.domain.clock import ClockSnapshot, grant_valid
 from openbot.storage.inbox import InboundContext, emit_state
 from openbot.storage.writer import LookupResult, RequestConflict, Writer, WriterCommand
+from openbot.tools.filesystem_guard import WorkspaceFileGuard
+
+MAX_PREVIEW_DIFF_BYTES = 262_144
+
+
+def _verify_approvable_proposal(
+    proposal: dict[str, Any], *, workspace_root: Path | None = None
+) -> None:
+    raw_args = proposal.get("args", {})
+    if isinstance(raw_args, dict):
+        edits: list[dict[str, Any]] = []
+        if isinstance(raw_args.get("edits"), list):
+            edits = [e for e in raw_args["edits"] if isinstance(e, dict)]
+        elif "old_snippet" in raw_args and "new_snippet" in raw_args:
+            edits = [raw_args]
+        for edit in edits:
+            old_s = str(edit.get("old_snippet", ""))
+            new_s = str(edit.get("new_snippet", ""))
+            path = str(edit.get("path", "file"))
+            if "\x00" in old_s or "\x00" in new_s:
+                raise PermissionError("APPROVAL_UNAPPROVABLE:BINARY_FILE")
+            diff_text = "".join(
+                difflib.unified_diff(
+                    old_s.splitlines(keepends=True),
+                    new_s.splitlines(keepends=True),
+                    fromfile=f"a/{path}",
+                    tofile=f"b/{path}",
+                )
+            )
+            if len(diff_text.encode("utf-8")) > MAX_PREVIEW_DIFF_BYTES:
+                raise PermissionError("APPROVAL_UNAPPROVABLE:DIFF_TRUNCATED")
+    if workspace_root is not None:
+        guard = WorkspaceFileGuard(workspace_root)
+        for entry in proposal.get("resource_snapshot", {}).get("files", []):
+            rel_path = str(entry["relative_path"])
+            expected = str(entry["sha256"]).removeprefix("sha256:")
+            try:
+                snap = guard.observe(rel_path)
+                raw = guard.read_bytes(rel_path) if snap.exists else b""
+            except Exception as exc:
+                raise PermissionError("PATCH_PRECONDITION_CHANGED") from exc
+            if b"\x00" in raw:
+                raise PermissionError("APPROVAL_UNAPPROVABLE:BINARY_FILE")
+            if not snap.exists or snap.sha256 != expected:
+                raise PermissionError("PATCH_PRECONDITION_CHANGED")
 
 
 class ApprovalService:
-    def __init__(self, writer: Writer, challenges: ChallengeStore, registry: SchemaRegistry):
+    def __init__(
+        self,
+        writer: Writer,
+        challenges: ChallengeStore,
+        registry: SchemaRegistry,
+        *,
+        workspace_root: Path | None = None,
+    ):
         self._writer, self._challenges, self._registry = writer, challenges, registry
+        self._workspace_root = workspace_root
 
     def decide(
         self,
@@ -81,6 +136,13 @@ class ApprovalService:
                 raise RequestConflict("Approval is no longer the expected pending version")
             if decision["expected_binding_hash"] != proposal["binding_hash"]:
                 raise PermissionError("Approval binding changed")
+            if (
+                "expected_preview_hash" in decision
+                and decision["expected_preview_hash"] != proposal["binding_hash"]
+            ):
+                raise PermissionError("Approval preview hash mismatch")
+            if decision["decision"] == "APPROVE":
+                _verify_approvable_proposal(proposal, workspace_root=self._workspace_root)
             scope = strict_json(row[3])
             expected_scope = (
                 context.profile_id,
@@ -120,10 +182,8 @@ class ApprovalService:
             issued = ClockSnapshot(
                 scope["issued_utc_ms"], scope["issued_monotonic_ms"], scope["authority_instance"]
             )
-            if (
-                not grant_valid(issued, now, PROPOSAL_TTL_MS)
-                or now.utc_ms >= proposal["expires_at_ms"]
-            ):
+            ttl_ms = max(1, int(proposal["expires_at_ms"]) - int(scope["issued_utc_ms"]))
+            if not grant_valid(issued, now, ttl_ms) or now.utc_ms >= proposal["expires_at_ms"]:
                 raise PermissionError("Approval expired or time authority is unavailable")
             if nonce is not None and (
                 type(nonce) is not bytes

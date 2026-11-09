@@ -556,3 +556,162 @@ def test_reconcile_unknown_rejects_unverified_or_model_provenance_and_accepts_ar
         assert lease_state == "RELEASED"
     finally:
         db.close()
+
+
+def test_recovery_state_event_outbox_atomic_commit_and_epoch_reuse_blocked(
+    recovery_env,
+):
+    import sqlite3
+
+    from openbot.application.runtime_results import record_result
+
+    path, context, writer, inbox, tasks, ops, approvals, dispatcher, recovery, challenges = (
+        recovery_env
+    )
+    t_id, op_id, _, att_id = _prepare_operation(
+        context,
+        writer,
+        inbox,
+        tasks,
+        ops,
+        approvals,
+        dispatcher,
+        challenges,
+        "gui.click",
+        "atomic-rec",
+        enter_dispatching=True,
+    )
+
+    # 1. Inject outbox failure trigger -> recover_epoch rolls back state, events, and outbox
+    db = connect(path)
+    before_events = db.execute("SELECT count(*) FROM events").fetchone()[0]
+    before_outbox = db.execute("SELECT count(*) FROM outbox").fetchone()[0]
+    db.execute(
+        "CREATE TRIGGER fail_recovery_outbox BEFORE INSERT ON outbox "
+        "BEGIN SELECT RAISE(ABORT,'synthetic recovery outbox failure'); END;"
+    )
+    db.close()
+
+    with pytest.raises((sqlite3.Error, RuntimeError)):
+        writer.submit(
+            recovery.recover_epoch(
+                context,
+                "ep_2",
+                "boot_2",
+                "sup_2",
+                old_epoch_isolated=True,
+                request_id="rec-atomic-ep2-fail",
+                deadline_monotonic_ms=_deadline(),
+            )
+        ).result(5)
+
+    db = connect(path)
+    assert (
+        db.execute("SELECT state FROM operations WHERE operation_id=?", (op_id,)).fetchone()[0]
+        == "DISPATCHING"
+    )
+    assert (
+        db.execute("SELECT active_runtime_epoch FROM profile_config WHERE singleton=1").fetchone()[
+            0
+        ]
+        == "ep_1"
+    )
+    assert db.execute("SELECT count(*) FROM events").fetchone()[0] == before_events
+    assert db.execute("SELECT count(*) FROM outbox").fetchone()[0] == before_outbox
+    db.execute("DROP TRIGGER fail_recovery_outbox")
+    db.close()
+
+    # 2. Reusing existing runtime_epoch ep_1 is forbidden
+    with pytest.raises(PermissionError, match="RUNTIME_EPOCH_REUSE_FORBIDDEN"):
+        writer.submit(
+            recovery.recover_epoch(
+                context,
+                "ep_1",
+                "boot_dup",
+                "sup_dup",
+                old_epoch_isolated=True,
+                request_id="rec-dup-ep1",
+                deadline_monotonic_ms=_deadline(),
+            )
+        ).result(5)
+
+    # 3. Clean recover_epoch into ep_2 atomically commits state + event + outbox
+    writer.submit(
+        recovery.recover_epoch(
+            context,
+            "ep_2",
+            "boot_2",
+            "sup_2",
+            old_epoch_isolated=True,
+            request_id="rec-atomic-ep2-ok",
+            deadline_monotonic_ms=_deadline(),
+        )
+    ).result(5)
+
+    db = connect(path, readonly=True)
+    assert db.execute("SELECT count(*) FROM events").fetchone()[0] == before_events + 1
+    assert db.execute("SELECT count(*) FROM outbox").fetchone()[0] == before_outbox + 1
+    db.close()
+
+    # 4. Late record_result from old runtime_epoch ep_1 is rejected
+    with pytest.raises(PermissionError, match="RUNTIME_RESULT_ATTEMPT_MISMATCH"):
+        record_result(
+            writer,
+            context,
+            task_id=t_id,
+            operation_id=op_id,
+            attempt_id=att_id,
+            runtime_epoch="ep_1",
+            artifact_id=None,
+            unknown=True,
+        )
+
+    # 5. Inject outbox failure trigger before reconcile_unknown -> full rollback
+    db = connect(path)
+    db.execute(
+        "INSERT INTO artifacts("
+        "object_id,object_key,sha256,mime,bytes,classification,state,created_at) "
+        "VALUES('art_atomic','key_atomic',?,'text/plain',16,'WORKSPACE','AVAILABLE',1000)",
+        ("e" * 64,),
+    )
+    db.execute(
+        "INSERT INTO artifact_refs("
+        "ref_id,object_id,owner_id,scope_kind,operation_id,purpose,created_at) "
+        "VALUES('ref_atomic','art_atomic','pri_test1','OPERATION',?,'reconciliation',1000)",
+        (op_id,),
+    )
+    mid_events = db.execute("SELECT count(*) FROM events").fetchone()[0]
+    mid_outbox = db.execute("SELECT count(*) FROM outbox").fetchone()[0]
+    db.execute(
+        "CREATE TRIGGER fail_reconcile_outbox BEFORE INSERT ON outbox "
+        "BEGIN SELECT RAISE(ABORT,'synthetic reconcile outbox failure'); END;"
+    )
+    db.close()
+
+    with pytest.raises((sqlite3.Error, RuntimeError)):
+        writer.submit(
+            recovery.reconcile_unknown(
+                context,
+                op_id,
+                json.dumps(
+                    {
+                        "expected_version": 4,
+                        "outcome": "CONFIRMED_SUCCEEDED",
+                        "evidence_artifact_ids": ["art_atomic"],
+                    }
+                ),
+                provenance_kind="USER_ATTESTED",
+                request_id="reconcile-atomic-fail",
+                deadline_monotonic_ms=_deadline(),
+            )
+        ).result(5)
+
+    db = connect(path)
+    assert (
+        db.execute("SELECT state FROM operations WHERE operation_id=?", (op_id,)).fetchone()[0]
+        == "UNKNOWN"
+    )
+    assert db.execute("SELECT count(*) FROM events").fetchone()[0] == mid_events
+    assert db.execute("SELECT count(*) FROM outbox").fetchone()[0] == mid_outbox
+    db.execute("DROP TRIGGER fail_reconcile_outbox")
+    db.close()

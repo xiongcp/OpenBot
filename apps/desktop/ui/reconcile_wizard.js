@@ -16,7 +16,7 @@ export function validateReconciliationSubmission(payload) {
   if ('host_path' in payload || 'revive_consumed_grant' in payload) {
     throw Error('FORBIDDEN_RECONCILE_BYPASS_FIELD');
   }
-  if (!['CONFIRMED_SUCCEEDED', 'CONFIRMED_NOT_EXECUTED', 'KEEP_UNKNOWN'].includes(payload.outcome)) {
+  if (!['CONFIRMED_SUCCEEDED', 'CONFIRMED_FAILED_NO_EFFECT', 'KEEP_UNKNOWN'].includes(payload.outcome)) {
     throw Error('INVALID_RECONCILE_OUTCOME');
   }
   if (payload.outcome !== 'KEEP_UNKNOWN') {

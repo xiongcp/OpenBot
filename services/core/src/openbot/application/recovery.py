@@ -16,7 +16,9 @@ from openbot.application.operations import (
 from openbot.contracts import SchemaRegistry, canonicalize, strict_json
 from openbot.domain.clock import ClockSnapshot, grant_valid
 from openbot.storage.inbox import InboundContext, authorize
+from openbot.storage.outbox import enqueue_outbox_tx
 from openbot.storage.writer import LookupResult, RequestConflict, Writer, WriterCommand
+from openbot.tools.executors.supervision_port import ProcessSupervisorService
 
 _ALLOWED_PROVENANCE = frozenset({"PROVIDER_VERIFIED", "USER_ATTESTED"})
 
@@ -86,6 +88,16 @@ def _verify_recovery_preconditions(
     ):
         raise PermissionError("Original authorization preconditions changed")
 
+    now = clock_now()
+    auth_row = db.execute(
+        "SELECT authorization_kind FROM operations WHERE operation_id=?",
+        (operation_id,),
+    ).fetchone()
+    if auth_row and str(auth_row[0]) == "POLICY_ALLOW":
+        if now.utc_ms >= int(proposal["expires_at_ms"]):
+            raise PermissionError("Original authorization expired or clock authority lost")
+        return task_id, proposal, now.utc_ms
+
     apr_row = db.execute(
         "SELECT status,actor_scope_json,expires_at FROM approvals WHERE operation_id=?",
         (operation_id,),
@@ -93,14 +105,15 @@ def _verify_recovery_preconditions(
     if not apr_row or apr_row[0] not in {"APPROVED", "CONSUMED"}:
         raise PermissionError("Approval is not valid for recovery")
     scope = strict_json(apr_row[1])
-    now = clock_now()
     issued = ClockSnapshot(
         int(scope["issued_utc_ms"]),
         int(scope["issued_monotonic_ms"]),
         str(scope["authority_instance"]),
     )
     if (
-        not grant_valid(issued, now, PROPOSAL_TTL_MS)
+        not grant_valid(
+            issued, now, max(PROPOSAL_TTL_MS, int(apr_row[2]) - int(scope["issued_utc_ms"]))
+        )
         or now.utc_ms >= int(proposal["expires_at_ms"])
         or now.utc_ms >= int(apr_row[2])
     ):
@@ -161,6 +174,13 @@ class RecoveryService:
 
         def apply(db: sqlite3.Connection) -> bytes:
             authorize(db, context)
+            existing_epoch = db.execute(
+                "SELECT state FROM runtime_instances WHERE runtime_epoch=?",
+                (new_runtime_epoch,),
+            ).fetchone()
+            if existing_epoch is not None:
+                raise PermissionError("RUNTIME_EPOCH_REUSE_FORBIDDEN")
+
             now = time.time_ns() // 1_000_000
             unknown_ops: list[str] = []
 
@@ -209,6 +229,12 @@ class RecoveryService:
                     "updated_at=? WHERE singleton=1",
                     (new_runtime_epoch, now),
                 )
+            else:
+                db.execute(
+                    "UPDATE profile_config SET active_runtime_epoch=NULL,version=version+1,"
+                    "updated_at=? WHERE singleton=1",
+                    (now,),
+                )
 
             receipt: dict[str, Any] = {
                 "takeover_allowed": old_epoch_isolated,
@@ -231,10 +257,54 @@ class RecoveryService:
                     now,
                 ),
             )
+            enqueue_outbox_tx(
+                db,
+                context,
+                task_id=None,
+                channel_account_id=None,
+                target_key=f"local:{context.principal_id}",
+                target={"principal_id": context.principal_id},
+                semantic_key=f"recovery:epoch:{new_runtime_epoch}",
+                payload={
+                    "event_type": "OUTCOME_UNKNOWN",
+                    "request_id": request_id,
+                    "runtime_epoch": new_runtime_epoch,
+                    "receipt": receipt,
+                },
+                delivery_class="UPSERT_REVISION",
+                now_ms=now,
+            )
             return canonicalize(receipt)
 
         return WriterCommand(
             request_id, fingerprint, "result", deadline_monotonic_ms, apply, lookup
+        )
+
+    def recover_epoch_with_supervisor(
+        self,
+        context: InboundContext,
+        new_runtime_epoch: str,
+        boot_id: str,
+        supervisor_ref: str,
+        *,
+        supervisor: ProcessSupervisorService,
+        request_id: str,
+        deadline_monotonic_ms: int,
+        grace_ms: int = 100,
+    ) -> WriterCommand:
+        proof = supervisor.verify_and_isolate_epoch(
+            supervisor_ref=supervisor_ref,
+            boot_id=boot_id,
+            grace_ms=grace_ms,
+        )
+        return self.recover_epoch(
+            context,
+            new_runtime_epoch,
+            boot_id,
+            supervisor_ref,
+            old_epoch_isolated=proof.old_domain_isolated,
+            request_id=request_id,
+            deadline_monotonic_ms=deadline_monotonic_ms,
         )
 
     def recover_operation(
@@ -439,6 +509,23 @@ class RecoveryService:
                     now,
                 ),
             )
+            enqueue_outbox_tx(
+                db,
+                context,
+                task_id=task_id,
+                channel_account_id=None,
+                target_key=f"local:{context.principal_id}",
+                target={"principal_id": context.principal_id},
+                semantic_key=f"recovery:op:{operation_id}",
+                payload={
+                    "event_type": "OUTCOME_UNKNOWN",
+                    "request_id": request_id,
+                    "operation_id": operation_id,
+                    "receipt": receipt,
+                },
+                delivery_class="UPSERT_REVISION",
+                now_ms=now,
+            )
             return canonicalize(receipt)
 
         raw = self._writer.submit(
@@ -583,6 +670,23 @@ class RecoveryService:
                     payload,
                     now,
                 ),
+            )
+            enqueue_outbox_tx(
+                db,
+                context,
+                task_id=task_id,
+                channel_account_id=None,
+                target_key=f"local:{context.principal_id}",
+                target={"principal_id": context.principal_id},
+                semantic_key=f"recovery:reconcile:{operation_id}",
+                payload={
+                    "event_type": "OPERATION_FINISHED",
+                    "request_id": request_id,
+                    "operation_id": operation_id,
+                    "receipt": receipt,
+                },
+                delivery_class="UPSERT_REVISION",
+                now_ms=now,
             )
             return canonicalize(receipt)
 

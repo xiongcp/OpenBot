@@ -3,6 +3,7 @@
 import http.client
 import json
 import re
+import time
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 from urllib.parse import urlparse
@@ -11,6 +12,13 @@ from openbot.boundaries import accept_model_call
 from openbot.contracts import canonicalize
 from openbot.domain.providers import Block, ModelRequest, ModelResponse, RequestBudget, Text
 from openbot.domain.tools import ToolManifest
+from openbot.policy.egress import (
+    EgressGuard,
+    EgressRequest,
+    LocalModelRunnerAttestation,
+)
+
+MAX_OLLAMA_RESPONSE_BYTES = 1_048_576
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,9 +99,14 @@ class OllamaHttpTransport:
                 headers={"Content-Type": "application/json"},
             )
             resp = conn.getresponse()
+            if 300 <= resp.status < 400:
+                raise PermissionError("LOCAL_MODEL_REDIRECT_FORBIDDEN")
             if resp.status != 200:
                 raise RuntimeError(f"Ollama /api/chat returned {resp.status}")
-            doc = json.loads(resp.read().decode("utf-8"))
+            raw_body = resp.read(MAX_OLLAMA_RESPONSE_BYTES + 1)
+            if len(raw_body) > MAX_OLLAMA_RESPONSE_BYTES:
+                raise PermissionError("OLLAMA_RESPONSE_BYTES_EXCEEDED")
+            doc = json.loads(raw_body.decode("utf-8"))
             msg = dict(doc.get("message", {}))
             return OllamaRawResponse(
                 content=str(msg.get("content", "")),
@@ -101,6 +114,8 @@ class OllamaHttpTransport:
                 prompt_tokens=int(doc.get("prompt_eval_count", 0)),
                 eval_tokens=int(doc.get("eval_count", 0)),
             )
+        except PermissionError:
+            raise
         except OSError as exc:
             raise ConnectionRefusedError(str(exc)) from exc
         finally:
@@ -174,9 +189,32 @@ class OllamaLocalProviderAdapter:
         privacy_mode: Literal["LOCAL_MODEL", "OFFLINE", "CONNECTED"],
         manifests: dict[str, ToolManifest] | None = None,
     ) -> ModelResponse:
-        del privacy_mode
         if request.model != self._att.model_id:
             raise PermissionError("LOCAL_MODEL_ID_MISMATCH")
+        remaining_ms = request.deadline_monotonic_ms - int(time.monotonic() * 1000)
+        if remaining_ms <= 0:
+            raise PermissionError("LOCAL_REQUEST_DEADLINE_EXPIRED")
+        eg = EgressGuard(
+            profile_network_mode=privacy_mode,
+            profile_allowed_domains=frozenset(),
+            workspace_allowed_domains=frozenset(),
+        ).evaluate(
+            EgressRequest(
+                surface="LOCAL_MODEL_RUNNER",
+                task_network_mode="OFFLINE" if privacy_mode == "OFFLINE" else "LOCAL_MODEL",
+                data_class="WORKSPACE",
+                destination_url=self._att.endpoint_url,
+                runner_attestation=LocalModelRunnerAttestation(
+                    model_id=self._att.model_id,
+                    model_source_verified=bool(self._att.local_weights_digest),
+                    cloud_routing_disabled=not self._att.cloud_relay_enabled,
+                    web_search_disabled=not self._att.web_search_plugin_enabled,
+                    egress_isolated_verified=self._att.runner_offline_egress_verified,
+                ),
+            )
+        )
+        if eg.decision != "ALLOW":
+            raise PermissionError(f"LOCAL_EGRESS_DENIED: {eg.reason_code}")
         budget.reserve(request.request_id, request.reserved_cost_units)
         prompt = "\n".join(b.text for b in request.blocks if isinstance(b, Text))
         try:
@@ -190,6 +228,9 @@ class OllamaLocalProviderAdapter:
         except Exception as exc:
             budget.unknown(request.request_id)
             raise PermissionError("LOCAL_RUNNER_FAILED_ZERO_CLOUD_FALLBACK") from exc
+        if len(resp.content.encode("utf-8")) > MAX_OLLAMA_RESPONSE_BYTES:
+            budget.unknown(request.request_id)
+            raise PermissionError("OLLAMA_RESPONSE_BYTES_EXCEEDED")
         blocks: list[Block] = []
         if resp.content:
             blocks.append(Text(resp.content))

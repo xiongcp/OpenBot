@@ -1,5 +1,6 @@
 """Unified data egress policy across models, notifications, browser, MCP, and local runners."""
 
+import ipaddress
 from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import urlsplit
@@ -10,6 +11,7 @@ type EgressSurface = Literal[
     "LOCAL_MODEL_RUNNER",
     "FEISHU_NOTIFICATION",
     "BROWSER",
+    "WEB_FETCH",
     "MCP",
     "FILE_UPLOAD",
     "MESSAGE_TOOL",
@@ -129,9 +131,18 @@ class EgressGuard:
             return EgressDecision("DENY", "UNKNOWN_DATA_CLASS", eff_mode, host)
 
         is_loopback = host in _LOOPBACK_HOSTS
+        try:
+            ip_obj = ipaddress.ip_address(host.strip("[]"))
+        except ValueError:
+            ip_obj = None
+
+        if ip_obj is not None and ip_obj.is_loopback:
+            is_loopback = True
 
         # 3. Local model runner verification: localhost alone never proves local inference
         if request.surface == "LOCAL_MODEL_RUNNER" or is_loopback:
+            if request.surface == "WEB_FETCH":
+                return EgressDecision("DENY", "FORBIDDEN_PRIVATE_OR_METADATA_IP", eff_mode, host)
             if (
                 request.runner_attestation is None
                 or not request.runner_attestation.is_verified_local()
@@ -141,12 +152,26 @@ class EgressGuard:
                 )
             return EgressDecision("ALLOW", "VERIFIED_LOCAL_LOOPBACK", eff_mode, host)
 
+        if ip_obj is not None and (
+            ip_obj.is_private
+            or ip_obj.is_link_local
+            or ip_obj.is_multicast
+            or ip_obj.is_reserved
+            or ip_obj.is_unspecified
+            or str(ip_obj) == "169.254.169.254"
+        ):
+            return EgressDecision("DENY", "FORBIDDEN_PRIVATE_OR_METADATA_IP", eff_mode, host)
+
         # 4. Non-loopback remote egress is completely blocked in OFFLINE across ALL surfaces
         if eff_mode == "OFFLINE":
             return EgressDecision("DENY", "OFFLINE_REMOTE_EGRESS_DENIED", eff_mode, host)
 
-        # 5. LOCAL_MODEL blocks remote model egress
-        if eff_mode == "LOCAL_MODEL" and request.surface in {"MODEL_GATEWAY", "LOCAL_MODEL_RUNNER"}:
+        # 5. LOCAL_MODEL blocks remote model egress and web.fetch
+        if eff_mode == "LOCAL_MODEL" and request.surface in {
+            "MODEL_GATEWAY",
+            "LOCAL_MODEL_RUNNER",
+            "WEB_FETCH",
+        }:
             return EgressDecision("DENY", "LOCAL_MODEL_REMOTE_LLM_DENIED", eff_mode, host)
 
         # 6. Domain allowlist check (intersection of profile and workspace allowlists)

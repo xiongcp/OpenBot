@@ -18,11 +18,13 @@ class FeishuApprovalCallbackHandler:
         expected_tenant_key: str,
         expected_app_id: str,
         use_case: RemoteApprovalUseCase,
+        expected_chat_id: str | None = None,
         card_builder: FeishuPlainCardBuilder | None = None,
         card_updater: Callable[[str, dict[str, Any]], bool] | None = None,
     ) -> None:
         self._tenant = expected_tenant_key
         self._app = expected_app_id
+        self._chat_id = expected_chat_id
         self._use_case = use_case
         self._cards = card_builder or FeishuPlainCardBuilder()
         self._card_updater = card_updater
@@ -36,6 +38,14 @@ class FeishuApprovalCallbackHandler:
             return RemoteApprovalResult(
                 approved=False,
                 status_code="TENANT_OR_APP_MISMATCH",
+                operation_state=None,
+            )
+        ctx = dict(event.get("context") or {})
+        cb_chat_id = str(ctx.get("open_chat_id") or event.get("open_chat_id") or "")
+        if self._chat_id is not None and cb_chat_id and cb_chat_id != self._chat_id:
+            return RemoteApprovalResult(
+                approved=False,
+                status_code="CHAT_ID_MISMATCH",
                 operation_state=None,
             )
 

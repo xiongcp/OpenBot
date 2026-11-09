@@ -17,6 +17,17 @@ _FORBIDDEN_BUNDLE_NAMES = frozenset(
         ".pytest_cache",
     }
 )
+_FORBIDDEN_PYTHON_BUNDLE_NAMES = frozenset(
+    {
+        "python",
+        "python3",
+        "python3.12",
+        "pyvenv.cfg",
+        "site-packages",
+        "venv",
+        ".venv",
+    }
+)
 _FORBIDDEN_RELEASE_ENTITLEMENTS = frozenset(
     {
         "com.apple.security.cs.disable-library-validation",
@@ -62,6 +73,8 @@ class PackagingBundleAuditor:
         for p in bundle_dir.rglob("*"):
             if p.name in _FORBIDDEN_BUNDLE_NAMES or p.suffix in {".sqlite", ".key", ".pem"}:
                 raise PermissionError(f"BUNDLE_CONTAINS_FORBIDDEN_ARTIFACT: {p.name}")
+            if p.name in _FORBIDDEN_PYTHON_BUNDLE_NAMES or p.suffix == ".whl":
+                raise PermissionError(f"BUNDLE_CONTAINS_PYTHON_RUNTIME_FORBIDDEN: {p.name}")
         return BundleAuditReport(
             bundle_stage=str(self._manifest.get("bundle_stage", "M3_UNSIGNED_PILOT")),
             clean_of_secrets_and_profiles=True,

@@ -32,14 +32,17 @@ class MigrationReport:
     backup_path: Path | None
 
 
-def load_migrations(directory: Path) -> list[Migration]:
-    entries = json.loads((directory / "manifest.json").read_text())["migrations"]
+def load_migrations(directory: Path | None = None) -> list[Migration]:
+    from openbot.runtime_assets import resolve_migrations_dir
+
+    eff_dir = resolve_migrations_dir(directory)
+    entries = json.loads((eff_dir / "manifest.json").read_text())["migrations"]
     result = []
     for entry in entries:
         name = entry["file"]
         if Path(name).name != name:
             raise MigrationError("Migration file must be local")
-        sql = (directory / name).read_text()
+        sql = (eff_dir / name).read_text()
         migration = Migration(entry["version"], entry["name"], sql)
         if migration.checksum != entry["sha256"]:
             raise MigrationError("Migration artifact checksum mismatch")

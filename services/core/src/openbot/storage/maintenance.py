@@ -13,7 +13,7 @@ from typing import Any, Literal
 from openbot.artifacts.store import ArtifactStore
 from openbot.contracts import canonicalize, strict_json
 from openbot.storage.inbox import InboundContext, authorize
-from openbot.storage.migrate import connect
+from openbot.storage.migrate import connect, load_migrations
 from openbot.storage.writer import Writer
 
 
@@ -212,6 +212,13 @@ class DatabaseMaintenanceService:
         manifest = dict(strict_json(manifest_path.read_bytes()))
         if manifest.get("status") != "VERIFIED":
             raise ValueError("Cannot restore an unverified or failed backup bundle")
+        max_supported_version = max(m.version for m in load_migrations())
+        manifest_schema_version = int(manifest.get("schema_version", 0))
+        if manifest_schema_version <= 0 or manifest_schema_version > max_supported_version:
+            raise ValueError(
+                f"Incompatible backup schema_version: {manifest_schema_version} "
+                f"(max supported: {max_supported_version})"
+            )
         if hashlib.sha256(src_db_path.read_bytes()).hexdigest() != manifest.get("db_sha256"):
             raise ValueError("Backup database sha256 mismatch against manifest")
 

@@ -20,19 +20,19 @@
   <main>
     <section id="hero">
       <h1>AI tasks with clear permissions and results you can check.</h1>
-      <p>Local-first AI task assistant for macOS Apple Silicon (Darwin arm64) with explicit approvals, 4-layer Hybrid ACI, and verifiable outcomes.</p>
+      <p>Target: macOS 15+ Apple Silicon. This is a local development version with release status NOT_QUALIFIED; no installer has passed all GA gates.</p>
     </section>
-    <section id="scenarios" aria-label="Verified Scenarios">
-      <h2>Capabilities (Synchronized with docs/project-status.json)</h2>
+    <section id="scenarios" aria-label="Implementation and qualification scope">
+      <h2>Implementation and pending qualification (see docs/project-status.json)</h2>
       <ul>
-        <li>L1 Workspace FileGuard, Split/Unified Diff Workbench, and Pinned MCP Containers</li>
-        <li>L2 Managed Playwright ARIA Snapshots and Red-Border Target Highlight Previews</li>
-        <li>L3/L4 macOS AXUIElement Observer, Keychain Blacklist, and 100ms Human-Input Takeover</li>
+        <li>Workspace, model, demo MCP and client paths are partially wired; durable approval, recovery and live service qualification remain pending.</li>
+        <li>GA requires managed Chromium + Playwright and system Chrome, dedicated profiles and proven isolation. Browser modules are not yet wired to the product entry point.</li>
+        <li>The installer manages Python Runtime, venv and dependencies outside .app. Native AX, memory and scheduling are post-GA.</li>
       </ul>
     </section>
     <section id="security" aria-label="Security and Privacy">
       <h2>Security, Privacy &amp; Vulnerability Disclosure</h2>
-      <p>All external text is TAINTED_EXTERNAL; secrets stay in macOS Keychain or ephemeral daemon memory; licensed under Apache-2.0.</p>
+      <p>Policy-authorized reads within scope need no human approval. Writes, execution and consequential browser actions require approval per operation. Secrets use a dedicated settings channel; its full path still needs qualification. Licensed under Apache-2.0.</p>
     </section>
     <section id="download" aria-label="Download and Source Verification">
       <h2>Verify from Source or Inspect Release Manifest</h2>

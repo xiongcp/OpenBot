@@ -20,19 +20,19 @@
   <main>
     <section id="hero">
       <h1>让 AI 任务有权限边界，也有可核对的结果。</h1>
-      <p>面向 macOS Apple Silicon (Darwin arm64) 的本地优先 AI 任务助手：逐步审批、四层受限电脑控制、UNKNOWN 核对向导与零明文密钥暴露。</p>
+      <p>目标平台为 macOS 15+ Apple Silicon。当前为本地开发版本，发行状态 NOT_QUALIFIED；没有已通过全部 GA 门禁的安装包。</p>
     </section>
     <section id="scenarios" aria-label="七大受控场景">
-      <h2>受控产品能力（同步自 docs/project-status.json）</h2>
+      <h2>实现与待验收范围（见 docs/project-status.json）</h2>
       <ul>
-        <li>L1 工作区读写、Diff 审批工作台与三款无网隔离 MCP 容器工具</li>
-        <li>L2 受管 Playwright ARIA 语义快照与目标红框高亮预览</li>
-        <li>L3/L4 macOS AXUIElement 窗口观察、钥匙串黑名单与 100ms 物理键鼠抢占暂停</li>
+        <li>工作区、模型、MCP 演示与客户端已有部分接线；完整持久审批、恢复和真实服务资格仍待验收。</li>
+        <li>GA 要求 managed Chromium + Playwright 和 system Chrome 双模式、专用 Profile 及真实隔离；当前浏览器尚未接通产品入口。</li>
+        <li>Python Runtime、venv 与依赖由安装器在 .app 外管理；AX、记忆、定时为 GA 后范围。</li>
       </ul>
     </section>
     <section id="security" aria-label="安全与隐私">
       <h2>安全、隐私与漏洞披露</h2>
-      <p>所有外部内容均标记为 TAINTED_EXTERNAL；密钥仅驻留 macOS Keychain 或非回显内存；开源许可为 Apache-2.0。</p>
+      <p>策略允许且范围内的只读免人工审批；写入、执行和浏览器潜在副作用逐操作审批。密钥配置走设置专用安全通道，该完整链路仍待验收。开源许可为 Apache-2.0。</p>
     </section>
     <section id="download" aria-label="下载与验证">
       <h2>从源码验证或检查发行清单</h2>

@@ -62,6 +62,16 @@ class OutcomeSubmission:
     log_summary: str | None = None
     completed_actions: tuple[str, ...] = ()
     missing_requirements: tuple[str, ...] = ()
+    verification_status: str | None = None
+
+    def resolved_verification_status(self) -> str:
+        if self.verification_status is not None:
+            return self.verification_status
+        if self.target == "SUCCEEDED":
+            if self.task_kind == "CHAT" and not self.source_refs:
+                return "UNVERIFIED"
+            return "GOAL_MET"
+        return "GOAL_NOT_MET"
 
     def to_payload(self) -> dict[str, Any]:
         return {
@@ -77,7 +87,11 @@ class OutcomeSubmission:
             "log_summary": self.log_summary,
             "completed_actions": list(self.completed_actions),
             "missing_requirements": list(self.missing_requirements),
+            "verification_status": self.resolved_verification_status(),
         }
+
+
+_VERIFICATION_STATUSES = frozenset({"GOAL_MET", "GOAL_NOT_MET", "NEEDS_USER_INPUT", "UNVERIFIED"})
 
 
 def verify_outcome(
@@ -89,6 +103,13 @@ def verify_outcome(
 ) -> dict[str, Any]:
     if submission.target not in {"SUCCEEDED", "PARTIAL"} or not submission.summary.strip():
         raise PermissionError("Outcome target or summary is invalid")
+    v_status = submission.resolved_verification_status()
+    if v_status not in _VERIFICATION_STATUSES:
+        raise PermissionError(f"Unsupported verification_status: {v_status}")
+    if v_status in {"GOAL_NOT_MET", "NEEDS_USER_INPUT"} and submission.target == "SUCCEEDED":
+        raise PermissionError("GOAL_NOT_MET or NEEDS_USER_INPUT cannot mark task SUCCEEDED")
+    if v_status == "GOAL_MET" and submission.target != "SUCCEEDED":
+        raise PermissionError("GOAL_MET requires SUCCEEDED target")
     if submission.target == "SUCCEEDED" and submission.missing_requirements:
         raise PermissionError("SUCCEEDED outcome cannot have missing requirements")
     if submission.target == "PARTIAL" and (
@@ -106,6 +127,27 @@ def verify_outcome(
     ).fetchone()
     if unresolved_op is not None:
         raise PermissionError("Unresolved operation blocks task completion")
+
+    if v_status == "GOAL_MET":
+        failed_op = db.execute(
+            "SELECT 1 FROM operations WHERE task_id=? AND state='FAILED'",
+            (task_id,),
+        ).fetchone()
+        if failed_op is not None:
+            raise PermissionError("GOAL_MET cannot mask FAILED operations")
+        if submission.task_kind == "CHAT":
+            raise PermissionError("Chat outcome without verified effects must be UNVERIFIED")
+        for ref in submission.source_refs:
+            if ref.startswith("operation:"):
+                op_id = ref.removeprefix("operation:")
+                op_row = db.execute(
+                    "SELECT state FROM operations WHERE operation_id=? AND task_id=?",
+                    (op_id, task_id),
+                ).fetchone()
+                if op_row != ("SUCCEEDED",):
+                    raise PermissionError(
+                        f"Referenced operation {op_id} is not SUCCEEDED for task {task_id}"
+                    )
 
     unresolved_approval = db.execute(
         "SELECT 1 FROM approvals a JOIN operations o ON o.operation_id=a.operation_id "

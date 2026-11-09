@@ -185,6 +185,30 @@ impl Connection {
         Ok(value)
     }
 }
+pub fn valid_secret_ref(secret_ref: &str) -> Result<()> {
+    if secret_ref.len() < 7
+        || secret_ref.len() > 128
+        || !(secret_ref.starts_with("keychain:")
+            || secret_ref.starts_with("model:")
+            || secret_ref.starts_with("channel:")
+            || secret_ref.starts_with("mcp:"))
+        || !secret_ref
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b":._-".contains(&b))
+    {
+        return Err("INVALID_SECRET_REF".into());
+    }
+    Ok(())
+}
+
+#[derive(Deserialize, Serialize, Clone, PartialEq, Eq, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyRuleEntry {
+    pub effect: String,
+    pub tool: String,
+    pub path_glob: String,
+}
+
 #[derive(Deserialize, Serialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
@@ -196,6 +220,14 @@ pub struct Settings {
     pub skill_enabled: bool,
     pub mcp_enabled: bool,
     pub feishu_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_ttl_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_rules: Option<Vec<PolicyRuleEntry>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_allowed_domains: Option<Vec<String>>,
 }
 impl Settings {
     pub fn validate(&self) -> Result<()> {
@@ -214,6 +246,47 @@ impl Settings {
             || (self.mode == "OFFLINE" && self.feishu_enabled)
         {
             return Err("SETTINGS_INVALID".into());
+        }
+        if let Some(ttl) = self.approval_ttl_minutes {
+            if !(5..=10080).contains(&ttl) {
+                return Err("SETTINGS_INVALID".into());
+            }
+        }
+        if let Some(ref bm) = self.browser_mode {
+            if !["managed_chromium", "system_chrome"].contains(&bm.as_str()) {
+                return Err("SETTINGS_INVALID".into());
+            }
+        }
+        if let Some(ref doms) = self.browser_allowed_domains {
+            if doms.len() > 64 {
+                return Err("SETTINGS_INVALID".into());
+            }
+            for d in doms {
+                let trimmed = d.trim();
+                if trimmed.is_empty()
+                    || trimmed.len() > 253
+                    || trimmed.contains("://")
+                    || trimmed.contains('/')
+                    || trimmed.contains("..")
+                {
+                    return Err("SETTINGS_INVALID".into());
+                }
+            }
+        }
+        if let Some(ref rules) = self.policy_rules {
+            if rules.len() > 64 {
+                return Err("SETTINGS_INVALID".into());
+            }
+            for r in rules {
+                if !["ALLOW", "DENY"].contains(&r.effect.as_str())
+                    || r.tool.is_empty()
+                    || r.path_glob.trim().is_empty()
+                    || r.path_glob.trim().starts_with('/')
+                    || r.path_glob.contains("..")
+                {
+                    return Err("SETTINGS_INVALID".into());
+                }
+            }
         }
         Ok(())
     }
@@ -238,7 +311,7 @@ impl Preview {
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
             || !["APPLIED", "NEXT_RUN"].contains(&self.activation.as_str())
-            || self.changes.len() > 7
+            || self.changes.len() > 12
         {
             return Err("PREVIEW_INVALID".into());
         }
@@ -302,5 +375,41 @@ mod tests {
         let mut missing = base;
         missing.as_object_mut().unwrap().remove("workspace_tools");
         assert!(serde_json::from_value::<Settings>(missing).is_err());
+    }
+    #[test]
+    fn validates_browser_mode_domains_and_secret_refs() {
+        let dual = json!({
+            "locale": "zh-CN",
+            "model": "gpt-6-luna",
+            "mode": "CONNECTED",
+            "max_steps": 50,
+            "workspace_tools": "READ",
+            "skill_enabled": true,
+            "mcp_enabled": false,
+            "feishu_enabled": false,
+            "approval_ttl_minutes": 60,
+            "policy_rules": [{"effect": "ALLOW", "tool": "workspace.read", "path_glob": "docs/**"}],
+            "browser_mode": "system_chrome",
+            "browser_allowed_domains": ["127.0.0.1", "localhost"]
+        });
+        assert!(serde_json::from_value::<Settings>(dual.clone())
+            .unwrap()
+            .validate()
+            .is_ok());
+        let mut bad_mode = dual.clone();
+        bad_mode["browser_mode"] = json!("firefox");
+        assert!(serde_json::from_value::<Settings>(bad_mode)
+            .unwrap()
+            .validate()
+            .is_err());
+        let mut bad_dom = dual;
+        bad_dom["browser_allowed_domains"] = json!(["https://evil.example/path"]);
+        assert!(serde_json::from_value::<Settings>(bad_dom)
+            .unwrap()
+            .validate()
+            .is_err());
+        assert!(valid_secret_ref("model:openai_compatible:default").is_ok());
+        assert!(valid_secret_ref("channel:feishu:default").is_ok());
+        assert!(valid_secret_ref("raw_api_key").is_err());
     }
 }

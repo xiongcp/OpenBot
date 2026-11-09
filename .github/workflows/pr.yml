@@ -33,6 +33,14 @@ jobs:
       - run: uv run --no-sync python validation/verify_design.py
       - run: uv run --no-sync python validation/verify_components.py
       - run: uv run --no-sync python validation/verify_database.py
+  website:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Website static contracts (missing test file fails)
+        run: node --test apps/website/tests/website.test.mjs
+      - name: Current capability status is generated from the audited inventory
+        run: python3 scripts/generate_public_status.py --check
   sdk-runtime:
     # The default group lacks the SDK, so the runtime path skips silently there (R-E04).
     runs-on: macos-15

@@ -1,5 +1,7 @@
 """Controlled container sandbox broker, ownership ledger, and stop/wait/export/remove order."""
 
+from __future__ import annotations
+
 import io
 import re
 import tarfile
@@ -8,6 +10,66 @@ from pathlib import Path
 from typing import Any, Protocol
 
 QUALIFIED_CONTAINER_BACKENDS = frozenset({"docker_cli"})
+DEFAULT_EXEC_PINNED_IMAGE = (
+    "python@sha256:6a4c5617fb4f235f7ed1583bf61f03cd52fa739d3fb0030dc682bd816581529f"
+)
+_FORBIDDEN_SHELL_BINARIES = frozenset({"sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh"})
+
+
+def validate_exec_run_argv(raw_argv: Any) -> tuple[str, ...]:
+    """Validate structured exec.run argv and forbid shell -c string wrappers (E1)."""
+    if (
+        not isinstance(raw_argv, (list, tuple))
+        or not (1 <= len(raw_argv) <= 32)
+        or any(type(item) is not str or not item or "\x00" in item for item in raw_argv)
+    ):
+        raise PermissionError("INVALID_EXEC_ARGV")
+    argv = tuple(str(x) for x in raw_argv)
+    first_bin = Path(argv[0]).name.lower()
+    if first_bin in _FORBIDDEN_SHELL_BINARIES and "-c" in argv[1:]:
+        raise PermissionError("FORBIDDEN_EXEC_SHELL_WRAPPER")
+    return argv
+
+
+@dataclass(frozen=True, slots=True)
+class ExecRunPreviewSpec:
+    argv: tuple[str, ...]
+    image: str
+    mounts: tuple[str, ...]
+    network_mode: str = "none"
+    memory_limit: str = "64m"
+    cpus_limit: str = "0.2"
+    pids_limit: int = 64
+    timeout_ms: int = 10_000
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "argv": list(self.argv),
+            "image": self.image,
+            "mounts": list(self.mounts),
+            "network_mode": self.network_mode,
+            "limits": {
+                "memory": self.memory_limit,
+                "cpus": self.cpus_limit,
+                "pids": self.pids_limit,
+                "timeout_ms": self.timeout_ms,
+            },
+        }
+
+
+class ExecToolPort(Protocol):
+    pinned_image: str
+
+    def available(self) -> bool: ...
+    def preview_spec(self, argv: tuple[str, ...], *, workspace: Path) -> ExecRunPreviewSpec: ...
+    def execute(
+        self,
+        argv: tuple[str, ...],
+        ownership: ContainerOwnership,
+        *,
+        workspace: Path,
+        timeout_ms: int = 10_000,
+    ) -> dict[str, Any]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,3 +289,69 @@ class ContainerSandboxBroker:
         self._engine.remove(cid)
         self._reclaimed.add(cid)
         return exported, True
+
+
+class ContainerExecRunner:
+    """Controlled exec.run adapter over ContainerSandboxBroker; never falls back to host shell."""
+
+    def __init__(
+        self,
+        *,
+        broker: ContainerSandboxBroker | None,
+        pinned_image: str = DEFAULT_EXEC_PINNED_IMAGE,
+        host_home: Path | None = None,
+    ) -> None:
+        if not re.fullmatch(r"[a-z0-9._/-]+@sha256:[0-9a-f]{64}", pinned_image):
+            raise PermissionError("Pinned repo@sha256:... image digest is required")
+        self._broker = broker
+        self.pinned_image = pinned_image
+        self._host_home = host_home or Path("/Users/__openbot_nonexistent_home__")
+
+    def available(self) -> bool:
+        return self._broker is not None
+
+    def preview_spec(self, argv: tuple[str, ...], *, workspace: Path) -> ExecRunPreviewSpec:
+        validated = validate_exec_run_argv(argv)
+        ws_resolved = workspace.resolve()
+        return ExecRunPreviewSpec(
+            argv=validated,
+            image=self.pinned_image,
+            mounts=(
+                f"type=bind,src={ws_resolved},dst=/input,readonly",
+                f"type=bind,src={ws_resolved / '.openbot-out'},dst=/out",
+            ),
+            network_mode="none",
+        )
+
+    def execute(
+        self,
+        argv: tuple[str, ...],
+        ownership: ContainerOwnership,
+        *,
+        workspace: Path,
+        timeout_ms: int = 10_000,
+    ) -> dict[str, Any]:
+        del timeout_ms
+        validated = validate_exec_run_argv(argv)
+        if self._broker is None:
+            raise PermissionError("EXECUTION_BACKEND_UNAVAILABLE")
+        out_dir = workspace.resolve() / ".openbot-out"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        cid, _ = self._broker.launch(
+            ownership=ownership,
+            input_dir=workspace.resolve(),
+            output_dir=out_dir,
+            host_home=self._host_home,
+            command=validated,
+        )
+        exported, reclaimed = self._broker.stop_wait_export_and_remove(cid)
+        stdout_text = exported.get("stdout.txt", b"").decode("utf-8", "replace")
+        return {
+            "container_id": cid,
+            "argv": list(validated),
+            "image": self.pinned_image,
+            "network_mode": "none",
+            "stdout": stdout_text[:65_536],
+            "exported_files": sorted(exported.keys()),
+            "cleanup_verified": bool(reclaimed),
+        }

@@ -1,5 +1,6 @@
 """Deterministic six-dimensional policy evaluator. Hints and pathspec never grant authority."""
 
+import fnmatch
 import hashlib
 import sqlite3
 from collections.abc import Mapping
@@ -9,6 +10,51 @@ from typing import Any, Literal
 from openbot.contracts import canonicalize, strict_json
 
 type PolicyDecisionKind = Literal["ALLOW", "ASK", "DENY", "REQUIRE_LOCAL"]
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyRule:
+    effect: Literal["ALLOW", "DENY"]
+    tool: str
+    path_glob: str
+
+
+def _match_path_glob(target_path: str, path_glob: str) -> bool:
+    target = target_path.strip().replace("\\", "/")
+    while target.startswith("./") or target.startswith("/"):
+        target = target[2:] if target.startswith("./") else target[1:]
+    target = target.rstrip("/") or "."
+
+    glob = path_glob.strip().replace("\\", "/")
+    while glob.startswith("./") or glob.startswith("/"):
+        glob = glob[2:] if glob.startswith("./") else glob[1:]
+    if not glob:
+        return False
+    if glob in {"*", "**", "**/*"}:
+        return True
+    if glob == ".":
+        return target == "."
+    if glob.endswith("/**"):
+        prefix = glob[:-3].rstrip("/")
+        if not prefix:
+            return True
+        return (
+            target == prefix or target.startswith(prefix + "/") or fnmatch.fnmatchcase(target, glob)
+        )
+    if glob.startswith("**/"):
+        suffix = glob[3:]
+        return (
+            fnmatch.fnmatchcase(target, suffix)
+            or fnmatch.fnmatchcase(target.rsplit("/", 1)[-1], suffix)
+            or fnmatch.fnmatchcase(target, glob)
+        )
+    glob_clean = glob.rstrip("/")
+    if fnmatch.fnmatchcase(target, glob_clean):
+        return True
+    if "/" not in glob_clean and fnmatch.fnmatchcase(target.rsplit("/", 1)[-1], glob_clean):
+        return True
+    return target.startswith(glob_clean + "/")
+
 
 _NET_RANK: dict[str, int] = {"OFFLINE": 0, "LOCAL_MODEL": 1, "CONNECTED": 2}
 _VALID_EFFECTS = frozenset({"READ", "LOCAL_WRITE", "EXTERNAL_WRITE", "CODE_EXECUTION"})
@@ -42,6 +88,7 @@ class ResourceContext:
     path_in_workspace: bool
     is_sensitive_path: bool
     is_control_setting: bool = False
+    target_path: str = "."
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +150,7 @@ class PolicySnapshot:
     reviewed_tools: frozenset[str]
     profile_allowed_hosts: frozenset[str] = field(default_factory=frozenset)
     workspace_allowed_hosts: frozenset[str] = field(default_factory=frozenset)
+    policy_rules: tuple[PolicyRule, ...] = ()
 
     @classmethod
     def from_raw_revision(
@@ -125,6 +173,23 @@ class PolicySnapshot:
         allow_read = bool(rules.get("allow_workspace_read", True))
         prof_hosts = frozenset(str(h) for h in rules.get("profile_allowed_hosts", []))
         ws_hosts = frozenset(str(h) for h in rules.get("workspace_allowed_hosts", []))
+        raw_policy_rules = rules.get("policy_rules", [])
+        parsed_rules: list[PolicyRule] = []
+        if isinstance(raw_policy_rules, list):
+            for item in raw_policy_rules:
+                if (
+                    isinstance(item, dict)
+                    and item.get("effect") in {"ALLOW", "DENY"}
+                    and isinstance(item.get("tool"), str)
+                    and isinstance(item.get("path_glob"), str)
+                ):
+                    parsed_rules.append(
+                        PolicyRule(
+                            effect="DENY" if item["effect"] == "DENY" else "ALLOW",
+                            tool=item["tool"],
+                            path_glob=item["path_glob"],
+                        )
+                    )
         return cls(
             version=version,
             privacy_mode=privacy_mode,
@@ -132,6 +197,7 @@ class PolicySnapshot:
             reviewed_tools=frozenset(reviewed_tools),
             profile_allowed_hosts=prof_hosts,
             workspace_allowed_hosts=ws_hosts,
+            policy_rules=tuple(parsed_rules),
         )
 
     @classmethod
@@ -240,6 +306,15 @@ class PolicyEvaluator:
                 "DENY", "ISOLATION_BACKEND_UNAVAILABLE", mode_fallback, eff_hosts, inp
             )
 
+        matching_rules = [
+            rule
+            for rule in snap.policy_rules
+            if (rule.tool in {"*", act.tool_name})
+            and _match_path_glob(res.target_path, rule.path_glob)
+        ]
+        if any(rule.effect == "DENY" for rule in matching_rules):
+            return self._result("DENY", "WORKSPACE_PATH_DENIED", mode_fallback, eff_hosts, inp)
+
         # 5. Data classification hard gates
         if inp.data_class not in _VALID_DATA_CLASSES:
             return self._result("DENY", "UNKNOWN_DATA_CLASS", mode_fallback, eff_hosts, inp)
@@ -305,6 +380,10 @@ class PolicyEvaluator:
             and inp.data_class in {"PUBLIC", "WORKSPACE"}
             and dest.kind in {"LOCAL_ONLY", "MODEL_ENDPOINT"}
         ):
+            if any(rule.effect == "ALLOW" for rule in matching_rules):
+                return self._result(
+                    "ALLOW", "POLICY_RULE_READ_ALLOWED", effective_mode, eff_hosts, inp
+                )
             if snap.allow_workspace_read:
                 return self._result(
                     "ALLOW", "WORKSPACE_READ_ALLOWED", effective_mode, eff_hosts, inp

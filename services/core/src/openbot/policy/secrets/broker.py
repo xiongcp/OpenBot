@@ -156,9 +156,11 @@ class SecretBroker:
 
     def inject_ephemeral_secret(self, secret_ref: str, value: bytes) -> None:
         """Inject non-echo secret into daemon memory only (cleared on daemon restart, V1-015)."""
-        self._require_active_ref(secret_ref)
+        if not secret_ref.startswith("keychain:"):
+            raise PermissionError("Only opaque keychain:<compartment>:<name> refs are permitted")
         if not value:
             raise ValueError("Secret value must be non-empty")
+        self._revoked_refs.discard(secret_ref)
         self._ephemeral_memory[secret_ref] = value
         self.register_canary(value.decode("utf-8", errors="ignore"))
 
@@ -241,6 +243,54 @@ class SecretBroker:
         for hid, h in list(self._handles.items()):
             if h.secret_ref == secret_ref:
                 del self._handles[hid]
+
+    def set_secret(self, secret_ref: str, value: bytes) -> dict[str, str | bool]:
+        if not secret_ref.startswith("keychain:"):
+            raise PermissionError("Only opaque keychain:<compartment>:<name> refs are permitted")
+        if not value or len(value) > 8192 or any(b < 32 for b in value):
+            raise SecretUnavailableError(secret_ref, reason_code="EMPTY_OR_CONTROL_CHAR_SECRET")
+        self._revoked_refs.discard(secret_ref)
+        self._backend.set_secret(secret_ref, value)
+        self.register_canary(value.decode("utf-8", errors="ignore"))
+        for hid, h in list(self._handles.items()):
+            if h.secret_ref == secret_ref:
+                del self._handles[hid]
+        return {
+            "secret_ref": secret_ref,
+            "configured": True,
+            "backend": self._backend.backend_id,
+        }
+
+    def status(self, secret_ref: str) -> dict[str, str | bool]:
+        if not secret_ref.startswith("keychain:"):
+            raise PermissionError("Only opaque keychain:<compartment>:<name> refs are permitted")
+        if secret_ref in self._revoked_refs:
+            return {
+                "secret_ref": secret_ref,
+                "configured": False,
+                "backend": self._backend.backend_id,
+            }
+        try:
+            raw = self._read_secret_bytes(secret_ref)
+            configured = bool(raw)
+        except Exception:
+            configured = False
+        return {
+            "secret_ref": secret_ref,
+            "configured": configured,
+            "backend": self._backend.backend_id,
+        }
+
+    def delete_secret(self, secret_ref: str) -> dict[str, str | bool]:
+        if not secret_ref.startswith("keychain:"):
+            raise PermissionError("Only opaque keychain:<compartment>:<name> refs are permitted")
+        self.revoke(secret_ref)
+        return {
+            "secret_ref": secret_ref,
+            "configured": False,
+            "deleted": True,
+            "backend": self._backend.backend_id,
+        }
 
     def revoke(self, secret_ref: str) -> None:
         self._revoked_refs.add(secret_ref)

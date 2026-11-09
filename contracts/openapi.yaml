@@ -37,6 +37,7 @@
                     "status": {
                       "enum": [
                         "READY",
+                        "NOT_READY",
                         "DEGRADED",
                         "RECOVERING",
                         "STOPPING"

@@ -21,6 +21,7 @@ def record_result(
     runtime_epoch: str,
     artifact_id: str | None,
     unknown: bool,
+    fencing_token: int | None = None,
 ) -> dict[str, Any]:
     request_id = "agent-result:" + attempt_id
     payload = {
@@ -35,14 +36,21 @@ def record_result(
     def apply(db: sqlite3.Connection) -> bytes:
         state, version, _ = task_record(db, context, task_id)
         row = db.execute(
-            "SELECT o.state,o.current_attempt_id,a.status,a.runtime_epoch "
+            "SELECT o.state,o.current_attempt_id,a.status,a.runtime_epoch,a.fencing_token "
             "FROM operations o JOIN operation_attempts a ON a.operation_id=o.operation_id "
             "WHERE o.operation_id=? AND o.task_id=? AND a.attempt_id=?",
             (operation_id, task_id, attempt_id),
         ).fetchone()
         active = db.execute("SELECT active_runtime_epoch FROM profile_config").fetchone()
-        if row != ("DISPATCHING", attempt_id, "DISPATCHING", runtime_epoch) or active != (
-            runtime_epoch,
+        inst = db.execute(
+            "SELECT state FROM runtime_instances WHERE runtime_epoch=?", (runtime_epoch,)
+        ).fetchone()
+        if (
+            not row
+            or row[:4] != ("DISPATCHING", attempt_id, "DISPATCHING", runtime_epoch)
+            or active != (runtime_epoch,)
+            or inst != ("ACTIVE",)
+            or (fencing_token is not None and int(row[4]) != fencing_token)
         ):
             raise PermissionError("RUNTIME_RESULT_ATTEMPT_MISMATCH")
         now = time.time_ns() // 1_000_000

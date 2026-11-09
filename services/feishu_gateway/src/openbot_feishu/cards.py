@@ -306,7 +306,16 @@ class FeishuPlainCardBuilder:
             state=state,
             reconciliation_required=rec_req,
             card_json={
-                "header": {"title": f"Task {task_id} [{status_badge}]"},
+                "config": {"wide_screen_mode": True},
+                "header": {
+                    "title": {
+                        "tag": "plain_text",
+                        "content": f"Task {task_id} [{status_badge}]",
+                    },
+                    "template": (
+                        "green" if state == "SUCCEEDED" else "orange" if rec_req else "blue"
+                    ),
+                },
                 "elements": [
                     {
                         "tag": "div",

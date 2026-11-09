@@ -11,6 +11,7 @@ import signal
 import socket
 import sqlite3
 import sys
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,6 +26,12 @@ from openbot.adapters.local_api.server import (
     ScopedTokenStore,
 )
 from openbot.application.doctor import DoctorService
+from openbot.storage.inbox import InboundContext, authorize
+from openbot.storage.profile_files import (
+    open_private_file,
+    prepare_profile_directory,
+    write_private_file,
+)
 
 _ANSI_CSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _ANSI_OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
@@ -40,6 +47,7 @@ _FORBIDDEN_FLAGS = frozenset(
         "--token",
         "--bearer",
         "--api-key",
+        "--secret-value",
     }
 )
 
@@ -200,10 +208,10 @@ def build_cli_parser() -> argparse.ArgumentParser:
     daemon_sub = p_daemon.add_subparsers(dest="action", required=True)
     p_dserve = daemon_sub.add_parser("serve")
     p_dserve.add_argument("--profile-dir", type=Path, required=True)
-    p_dserve.add_argument("--profile-id", default="pro_test1")
-    p_dserve.add_argument("--workspace-id", default="wsp_test1")
+    p_dserve.add_argument("--profile-id", default=None)
+    p_dserve.add_argument("--workspace-id", default=None)
     p_dserve.add_argument("--port", type=int, default=0)
-    p_dserve.add_argument("--epoch", default="ep_1")
+    p_dserve.add_argument("--epoch", default=None)
     p_dserve.add_argument("--workspace-root", type=Path, default=None)
     p_dserve.add_argument("--model-credentials", action="store_true")
 
@@ -277,14 +285,39 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_orec.add_argument("--expected-version", type=int, required=True)
     p_orec.add_argument(
         "--outcome",
-        choices=("CONFIRMED_SUCCEEDED", "CONFIRMED_NOT_EXECUTED"),
+        choices=("CONFIRMED_SUCCEEDED", "CONFIRMED_FAILED_NO_EFFECT", "KEEP_UNKNOWN"),
         required=True,
     )
-    p_orec.add_argument("--evidence-content", required=True)
+    p_orec.add_argument("--evidence-content", default=None)
     p_orec.add_argument("--idempotency-key", default=None)
     p_orec.add_argument("--profile-dir", type=Path, default=None)
     p_orec.add_argument("--timeout-ms", type=int, default=5000)
     p_orec.add_argument("--json", action="store_true")
+
+    # credentials group (I2: stdin-only secret injection, never in argv)
+    p_cred = sub.add_parser("credentials")
+    cred_sub = p_cred.add_subparsers(dest="action", required=True)
+
+    p_cset = cred_sub.add_parser("set")
+    p_cset.add_argument("--secret-ref", required=True)
+    p_cset.add_argument("--service-name", default="com.openbot.secrets")
+    p_cset.add_argument("--security-binary", default="/usr/bin/security")
+    p_cset.add_argument("--profile-dir", type=Path, default=None)
+    p_cset.add_argument("--json", action="store_true")
+
+    p_cstat = cred_sub.add_parser("status")
+    p_cstat.add_argument("--secret-ref", required=True)
+    p_cstat.add_argument("--service-name", default="com.openbot.secrets")
+    p_cstat.add_argument("--security-binary", default="/usr/bin/security")
+    p_cstat.add_argument("--profile-dir", type=Path, default=None)
+    p_cstat.add_argument("--json", action="store_true")
+
+    p_cdel = cred_sub.add_parser("delete")
+    p_cdel.add_argument("--secret-ref", required=True)
+    p_cdel.add_argument("--service-name", default="com.openbot.secrets")
+    p_cdel.add_argument("--security-binary", default="/usr/bin/security")
+    p_cdel.add_argument("--profile-dir", type=Path, default=None)
+    p_cdel.add_argument("--json", action="store_true")
     return parser
 
 
@@ -319,6 +352,41 @@ def run_cli_command(
         rep = DoctorService(eff_dir).run_diagnostics(fix_safe=bool(parsed_doc.fix_safe))
         code = 0 if rep["status"] == "PASS" else 1
         return code, _format_output(rep, as_json=as_json)
+    if argv[0] == "credentials":
+        from openbot.policy.secrets.broker import MacOSKeychainCliBackend, SecretBroker
+
+        parser = build_cli_parser()
+        parsed_cred = parser.parse_args(argv)
+        broker = SecretBroker(
+            MacOSKeychainCliBackend(
+                service_name=parsed_cred.service_name,
+                security_binary=parsed_cred.security_binary,
+            )
+        )
+        try:
+            if parsed_cred.action == "set":
+                raw_secret = sys.stdin.readline(8193).rstrip("\r\n")
+                if not raw_secret:
+                    return 6, _format_output(
+                        {"code": "EMPTY_SECRET_STDIN"},
+                        as_json=as_json,
+                    )
+                res = broker.set_secret(parsed_cred.secret_ref, raw_secret.encode("utf-8"))
+                return 0, _format_output(dict(res), as_json=as_json)
+            if parsed_cred.action == "status":
+                res = broker.status(parsed_cred.secret_ref)
+                return 0, _format_output(dict(res), as_json=as_json)
+            if parsed_cred.action == "delete":
+                res = broker.delete_secret(parsed_cred.secret_ref)
+                return 0, _format_output(dict(res), as_json=as_json)
+        except Exception as exc:
+            return 3, _format_output(
+                {
+                    "code": "CREDENTIAL_OPERATION_FAILED",
+                    "message": sanitize_terminal_text(str(exc)),
+                },
+                as_json=as_json,
+            )
     if argv[0] == "health":
         require_daemon = "--require-daemon" in argv
         eff_session = session
@@ -470,22 +538,26 @@ def _dispatch_authenticated(
     elif args.group == "operation" and args.action == "show":
         resp = session.call("GET", f"/v1/operations/{args.operation_id}")
     elif args.group == "operation" and args.action == "reconcile":
-        ev_resp = session.call(
-            "POST",
-            f"/v1/operations/{args.operation_id}/evidence",
-            body={"content": args.evidence_content, "mime": "text/plain"},
-            idempotency_key=f"{idem}_ev",
-        )
-        if ev_resp.status_code >= 400:
-            return _map_http_error(ev_resp, as_json=as_json)
-        art_id = str(ev_resp.json()["object_id"])
+        if args.outcome != "KEEP_UNKNOWN" and not (args.evidence_content or "").strip():
+            return 6, _format_output({"code": "EVIDENCE_CONTENT_REQUIRED"}, as_json=as_json)
+        artifact_ids = []
+        if args.evidence_content:
+            ev_resp = session.call(
+                "POST",
+                f"/v1/operations/{args.operation_id}/evidence",
+                body={"content": args.evidence_content, "mime": "text/plain"},
+                idempotency_key=f"{idem}_ev",
+            )
+            if ev_resp.status_code >= 400:
+                return _map_http_error(ev_resp, as_json=as_json)
+            artifact_ids.append(str(ev_resp.json()["object_id"]))
         resp = session.call(
             "POST",
             f"/v1/operations/{args.operation_id}/reconcile",
             body={
                 "expected_version": args.expected_version,
                 "outcome": args.outcome,
-                "evidence_artifact_ids": [art_id],
+                "evidence_artifact_ids": artifact_ids,
             },
             idempotency_key=idem,
         )
@@ -508,15 +580,12 @@ class _PersistentChallengeStore:
     def _read(self) -> dict[str, str]:
         if not self._path.is_file():
             return {}
-        return dict(json.loads(self._path.read_text(encoding="utf-8")))
+        with os.fdopen(open_private_file(self._path, os.O_RDONLY), "r", encoding="utf-8") as f:
+            return dict(json.load(f))
 
     def _write(self, data: dict[str, str]) -> None:
         tmp = self._path.with_suffix(".tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            os.write(fd, json.dumps(data, sort_keys=True).encode("utf-8"))
-        finally:
-            os.close(fd)
+        write_private_file(tmp, json.dumps(data, sort_keys=True).encode("utf-8"))
         os.replace(tmp, self._path)
 
     def put(self, approval_id: str, nonce: bytes) -> None:
@@ -530,74 +599,138 @@ class _PersistentChallengeStore:
 
 
 def _seed_daemon_profile_db(
-    db: sqlite3.Connection, *, profile_id: str, workspace_id: str, runtime_epoch: str
-) -> None:
+    db: sqlite3.Connection,
+    *,
+    profile_id: str | None,
+    workspace_id: str | None,
+    runtime_epoch: str,
+) -> InboundContext:
     from openbot.contracts import canonicalize
 
-    row = db.execute("SELECT count(*) FROM profile_config").fetchone()
-    if row and int(row[0]) > 0:
-        return
-    db.execute("INSERT INTO policy_revisions VALUES(1, ?, '{}', 1000, 1000)", ("a" * 64,))
-    db.execute(
-        "INSERT INTO runtime_instances("
-        "runtime_epoch,boot_id,supervisor_ref,state,started_at,heartbeat_at) "
-        "VALUES(?, 'boot_1', 'sup_1', 'ACTIVE', 1000, 1000)",
-        (runtime_epoch,),
-    )
-    db.execute(
-        "INSERT INTO profile_config("
-        "singleton,profile_id,schema_version,policy_version,identity_epoch,"
-        "privacy_mode,active_runtime_epoch,last_fencing_token,created_at,updated_at) "
-        "VALUES(1, ?, 1, 1, 1, 'OFFLINE', ?, 0, 1000, 1000)",
-        (profile_id, runtime_epoch),
-    )
-    db.execute(
-        "INSERT INTO principals(principal_id,role,status,display_name,created_at) "
-        "VALUES('pri_test1','OWNER','ACTIVE','local owner',1000)"
-    )
-    db.execute(
-        "INSERT INTO workspaces("
-        "workspace_id,root_ref,generation,status,version,created_at,updated_at) "
-        "VALUES(?, 'local-workspace', 1, 'ACTIVE', 0, 1000, 1000)",
-        (workspace_id,),
-    )
-    db.execute(
-        "INSERT INTO sessions(session_id,owner_id,workspace_id,status,created_at,updated_at) "
-        "VALUES('ses_test1','pri_test1',?,'OPEN',1000,1000)",
-        (workspace_id,),
-    )
-    for name, effect, retry_class in (
-        ("fs.patch", "LOCAL_WRITE", "IDEMPOTENT_WRITE"),
-        ("gui.click", "EXTERNAL_WRITE", "RECONCILE_ONLY"),
-        ("test.run", "LOCAL_WRITE", "SAFE_READ"),
-    ):
-        manifest = {
-            "name": name,
-            "version": "1.0.0",
-            "effect": effect,
-            "retry_class": retry_class,
-            "input_schema": {
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "object",
-                "properties": {"arg": {"type": "string"}},
-                "required": ["arg"],
-                "additionalProperties": False,
-            },
-        }
-        raw = canonicalize(manifest)
-        db.execute(
-            "INSERT INTO tool_registry VALUES(?, '1.0.0', ?, NULL, 'builtin', ?, 'ACTIVE', 1000)",
-            (name, hashlib.sha256(raw).hexdigest(), raw.decode()),
+    for value, prefix in ((profile_id, "pro_"), (workspace_id, "wsp_")):
+        if value is not None and not re.fullmatch(
+            prefix + r"[A-Za-z0-9][A-Za-z0-9_-]{3,79}", value
+        ):
+            raise PermissionError("PROFILE_IDENTITY_INVALID")
+    row = db.execute(
+        "SELECT profile_id,identity_epoch FROM profile_config WHERE singleton=1"
+    ).fetchone()
+    if row:
+        local_sessions = db.execute(
+            "SELECT s.owner_id,s.session_id,s.workspace_id FROM sessions s "
+            "JOIN principals p ON p.principal_id=s.owner_id "
+            "WHERE p.role='OWNER' AND s.channel_identity_id IS NULL"
+        ).fetchall()
+        if len(local_sessions) != 1:
+            raise PermissionError("PROFILE_IDENTITY_INVALID")
+        owner, session, workspace = local_sessions[0]
+        if (
+            not re.fullmatch(r"pri_[0-9a-f]{32}", owner)
+            or not re.fullmatch(r"ses_[0-9a-f]{32}", session)
+            or (profile_id is not None and profile_id != row[0])
+            or (workspace_id is not None and workspace_id != workspace)
+        ):
+            raise PermissionError("PROFILE_IDENTITY_INVALID")
+        context = InboundContext(
+            row[0], owner, row[1], "local", "local", "openbot", session, workspace
         )
+        try:
+            authorize(db, context)
+        except PermissionError:
+            raise PermissionError("PROFILE_IDENTITY_INVALID") from None
+        return context
+
+    profile_id = profile_id or "pro_" + secrets.token_hex(16)
+    workspace_id = workspace_id or "wsp_" + secrets.token_hex(16)
+    principal_id = "pri_" + secrets.token_hex(16)
+    session_id = "ses_" + secrets.token_hex(16)
+    now = time.time_ns() // 1_000_000
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        for table in (
+            "principals",
+            "sessions",
+            "workspaces",
+            "policy_revisions",
+            "runtime_instances",
+            "tasks",
+            "events",
+            "channel_accounts",
+        ):
+            if db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():
+                raise PermissionError("PROFILE_IDENTITY_INVALID")
+        db.execute(
+            "INSERT INTO policy_revisions VALUES(1, ?, '{}', ?, ?)",
+            (hashlib.sha256(b"{}").hexdigest(), now, now),
+        )
+        db.execute(
+            "INSERT INTO runtime_instances("
+            "runtime_epoch,boot_id,supervisor_ref,state,started_at,heartbeat_at) "
+            "VALUES(?, 'boot_1', 'sup_1', 'ACTIVE', ?, ?)",
+            (runtime_epoch, now, now),
+        )
+        db.execute(
+            "INSERT INTO profile_config("
+            "singleton,profile_id,schema_version,policy_version,identity_epoch,"
+            "privacy_mode,active_runtime_epoch,last_fencing_token,created_at,updated_at) "
+            "VALUES(1, ?, 1, 1, 1, 'OFFLINE', ?, 0, ?, ?)",
+            (profile_id, runtime_epoch, now, now),
+        )
+        db.execute(
+            "INSERT INTO principals(principal_id,role,status,display_name,created_at) "
+            "VALUES(?,'OWNER','ACTIVE','local owner',?)",
+            (principal_id, now),
+        )
+        db.execute(
+            "INSERT INTO workspaces("
+            "workspace_id,root_ref,generation,status,version,created_at,updated_at) "
+            "VALUES(?, 'local-workspace', 1, 'ACTIVE', 0, ?, ?)",
+            (workspace_id, now, now),
+        )
+        db.execute(
+            "INSERT INTO sessions(session_id,owner_id,workspace_id,status,created_at,updated_at) "
+            "VALUES(?,?,?,'OPEN',?,?)",
+            (session_id, principal_id, workspace_id, now, now),
+        )
+        for name, effect, retry_class in (
+            ("fs.patch", "LOCAL_WRITE", "IDEMPOTENT_WRITE"),
+            ("gui.click", "EXTERNAL_WRITE", "RECONCILE_ONLY"),
+            ("test.run", "LOCAL_WRITE", "SAFE_READ"),
+        ):
+            manifest = {
+                "name": name,
+                "version": "1.0.0",
+                "effect": effect,
+                "retry_class": retry_class,
+                "input_schema": {
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "type": "object",
+                    "properties": {"arg": {"type": "string"}},
+                    "required": ["arg"],
+                    "additionalProperties": False,
+                },
+            }
+            raw = canonicalize(manifest)
+            db.execute(
+                "INSERT INTO tool_registry VALUES(?, '1.0.0', ?, NULL, 'builtin', ?, 'ACTIVE', ?)",
+                (name, hashlib.sha256(raw).hexdigest(), raw.decode(), now),
+            )
+        db.execute("COMMIT")
+    except BaseException:
+        db.execute("ROLLBACK")
+        raise
+    return InboundContext(
+        profile_id, principal_id, 1, "local", "local", "openbot", session_id, workspace_id
+    )
 
 
 def _serve_daemon_process(
     *,
     profile_dir: Path,
-    profile_id: str,
-    workspace_id: str,
+    profile_id: str | None,
+    workspace_id: str | None,
     port: int,
-    runtime_epoch: str,
+    runtime_epoch: str | None = None,
     workspace_root: Path | None = None,
     model_credentials: tuple[str, str] | None = None,
 ) -> int:
@@ -610,24 +743,36 @@ def _serve_daemon_process(
     from openbot.artifacts.store import ArtifactStore
     from openbot.contracts import SchemaRegistry
     from openbot.policy.approvals import ApprovalService
-    from openbot.storage.inbox import InboundContext, Inbox
+    from openbot.runtime_assets import resolve_runtime_asset_root
+    from openbot.storage.inbox import Inbox
     from openbot.storage.migrate import connect, load_migrations, migrate
     from openbot.storage.writer import Writer
+    from openbot.tools.executors.supervision_port import ProcessSupervisorService
 
-    profile_dir = profile_dir.resolve()
-    profile_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    repo_root = Path(__file__).resolve().parents[4]
+    effective_epoch = runtime_epoch if runtime_epoch is not None else "ep_" + secrets.token_hex(16)
+    boot_id = "boot_" + secrets.token_hex(8)
+    supervisor_ref = f"sup_{os.getpid()}"
 
-    sup_lock = SingleInstanceSupervisorLock(profile_dir / "daemon.lock", profile_id=profile_id)
-    sup_lock.acquire_and_mint_handoff(runtime_epoch=runtime_epoch, boot_id="boot_daemon")
+    profile_dir = prepare_profile_directory(profile_dir)
+    repo_root = resolve_runtime_asset_root()
+
+    sup_lock = SingleInstanceSupervisorLock(
+        profile_dir / "daemon.lock", profile_id=profile_id or "initializing"
+    )
+    sup_lock.acquire_and_mint_handoff(runtime_epoch=effective_epoch, boot_id=boot_id)
 
     db_path = profile_dir / "state.sqlite"
+    os.close(open_private_file(db_path, os.O_RDWR | os.O_CREAT))
     migrate(db_path, load_migrations(repo_root / "db/migrations"))
     db = connect(db_path)
     try:
-        _seed_daemon_profile_db(
-            db, profile_id=profile_id, workspace_id=workspace_id, runtime_epoch=runtime_epoch
+        already_initialized = (
+            db.execute("SELECT 1 FROM profile_config WHERE singleton=1").fetchone() is not None
         )
+        context = _seed_daemon_profile_db(
+            db, profile_id=profile_id, workspace_id=workspace_id, runtime_epoch=effective_epoch
+        )
+        profile_id, workspace_id = context.profile_id, context.workspace_id
         if workspace_root is not None:
             workspace_root = workspace_root.resolve(strict=True)
             if not workspace_root.is_dir():
@@ -649,9 +794,6 @@ def _serve_daemon_process(
     finally:
         db.close()
 
-    context = InboundContext(
-        profile_id, "pri_test1", 1, "local", "tenant1", "app1", "ses_test1", workspace_id
-    )
     registry = SchemaRegistry.from_directory(repo_root / "contracts")
     challenges = _PersistentChallengeStore(profile_dir / "challenges.json")
     writer = Writer(db_path)
@@ -663,6 +805,21 @@ def _serve_daemon_process(
     recovery = RecoveryService(writer, registry)
     cancellation = CancellationService(writer)
     artifacts = ArtifactStore(writer, profile_dir / "blobs")
+    supervisor = ProcessSupervisorService(
+        runtime_epoch=effective_epoch, state_path=profile_dir / "execution_domain.json"
+    )
+    if already_initialized:
+        writer.submit(
+            recovery.recover_epoch_with_supervisor(
+                context,
+                effective_epoch,
+                boot_id,
+                supervisor_ref,
+                supervisor=supervisor,
+                request_id=f"daemon_boot_recover:{effective_epoch}",
+                deadline_monotonic_ms=int(time.monotonic() * 1000) + 5000,
+            )
+        ).result(timeout=5)
 
     client_routes = None
     runtime = None
@@ -673,8 +830,10 @@ def _serve_daemon_process(
         from openbot.application.feishu_ingress import FeishuIngress
         from openbot.application.runtime_factory import model_factory
         from openbot.observability.redaction import RedactionPipeline
+        from openbot.policy.secrets.broker import MacOSKeychainCliBackend, SecretBroker
         from openbot.tools.mcp.container_read import ContainerReadTool
 
+        secret_broker = SecretBroker(MacOSKeychainCliBackend())
         redactor = RedactionPipeline(registered_secrets=model_credentials or ())
         state = ClientState(writer, context, redactor)
         lock = json.loads((repo_root / "components/locks/mcp-demo.json").read_text())
@@ -691,47 +850,46 @@ def _serve_daemon_process(
             artifacts=artifacts,
             registry=registry,
             workspace=workspace_root,
-            runtime_epoch=runtime_epoch,
+            runtime_epoch=effective_epoch,
             tool=tool,
             model_factory=model_factory(
                 model_credentials,
                 lambda: state.settings()["config"]["mode"],
                 lambda: admitted_tool_manifests(writer),
+                secret_broker=secret_broker,
             ),
         )
-        client_routes = ClientRoutes(state, runtime, FeishuIngress(state, inbox, runtime))
+        if already_initialized:
+            runtime.recover_and_resume()
+        client_routes = ClientRoutes(
+            state,
+            runtime,
+            FeishuIngress(state, inbox, runtime),
+            secret_broker=secret_broker,
+        )
 
     tokens = ScopedTokenStore()
     token_path = profile_dir / "owner_cli.token"
-    owner_token = tokens.issue(profile_id=profile_id, principal_id="pri_test1", scope="owner_cli")
-    if token_path.is_file() and not token_path.is_symlink():
-        saved = token_path.read_text(encoding="utf-8").strip()
-        if saved:
-            from openbot.adapters.local_api.server import TokenGrant
+    if token_path.exists():
+        with os.fdopen(open_private_file(token_path, os.O_RDONLY), "r", encoding="utf-8") as f:
+            saved = f.read(8193).strip()
+        if not re.fullmatch(r"obt_owner_cli_[0-9a-f]{48}", saved):
+            raise PermissionError("PROFILE_TOKEN_INVALID")
+        from openbot.adapters.local_api.server import TokenGrant
 
-            tokens._tokens[saved] = TokenGrant(saved, profile_id, "pri_test1", "owner_cli")
-            owner_token = saved
-
-    fd_tok = os.open(token_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.write(fd_tok, (owner_token + "\n").encode("utf-8"))
-    finally:
-        os.close(fd_tok)
+        tokens._tokens[saved] = TokenGrant(saved, profile_id, context.principal_id, "owner_cli")
+    else:
+        owner_token = tokens.issue(
+            profile_id=profile_id, principal_id=context.principal_id, scope="owner_cli"
+        )
+        write_private_file(token_path, (owner_token + "\n").encode("utf-8"))
 
     if client_routes is not None and hasattr(os, "O_NOFOLLOW"):
         gateway_token = tokens.issue(
             profile_id=profile_id, principal_id=context.principal_id, scope="feishu_gateway"
         )
         gateway_path = profile_dir / "feishu_gateway.token"
-        nofollow = getattr(os, "O_NOFOLLOW", 0)
-        fd_gateway = os.open(gateway_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | nofollow, 0o600)
-        try:
-            fchmod = getattr(os, "fchmod", None)
-            if fchmod is not None:
-                fchmod(fd_gateway, 0o600)
-            os.write(fd_gateway, (gateway_token + "\n").encode())
-        finally:
-            os.close(fd_gateway)
+        write_private_file(gateway_path, (gateway_token + "\n").encode())
 
     api = LocalControlApiServer(
         profile_id=profile_id,
@@ -749,6 +907,7 @@ def _serve_daemon_process(
         challenges=challenges,
         dispatcher=dispatcher,
         client_routes=client_routes,
+        supervisor=supervisor,
     )
     daemon = LoopbackHttpDaemon(api, host="127.0.0.1", port=port)
     session_meta = {
@@ -756,14 +915,11 @@ def _serve_daemon_process(
         "workspace_id": workspace_id,
         "host": daemon.address,
         "pid": os.getpid(),
-        "runtime_epoch": runtime_epoch,
+        "runtime_epoch": effective_epoch,
+        "boot_id": boot_id,
     }
     session_path = profile_dir / "daemon_session.json"
-    fd_ses = os.open(session_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.write(fd_ses, (json.dumps(session_meta, sort_keys=True) + "\n").encode("utf-8"))
-    finally:
-        os.close(fd_ses)
+    write_private_file(session_path, (json.dumps(session_meta, sort_keys=True) + "\n").encode())
 
     def _handle_stop(signum: int, _frame: object) -> None:
         del signum

@@ -83,11 +83,22 @@ class Writer:
         self._closing = False
         self._failure: BaseException | None = None
         self._cache: OrderedDict[str, tuple[str, Future[bytes]]] = OrderedDict()
+        self._commit_listeners: list[Callable[[str, str], None]] = []
         self._next_lane = 0
         self._thread = Thread(target=self._run, name="openbot-sqlite-writer", daemon=True)
         self._thread.start()
         if not self._ready.wait(5) or self._failure is not None:
             raise StorageUnavailable("Writer failed to initialize") from self._failure
+
+    def add_commit_listener(self, listener: Callable[[str, str], None]) -> None:
+        with self._condition:
+            if listener not in self._commit_listeners:
+                self._commit_listeners.append(listener)
+
+    def remove_commit_listener(self, listener: Callable[[str, str], None]) -> None:
+        with self._condition:
+            if listener in self._commit_listeners:
+                self._commit_listeners.remove(listener)
 
     def submit(self, command: WriterCommand) -> Future[bytes]:
         if get_ident() == self._thread.ident:
@@ -254,8 +265,14 @@ class Writer:
                     self._writes_since_checkpoint += 1
                     with self._condition:
                         is_idle = not any(self._queues.values())
+                        listeners = tuple(self._commit_listeners)
                     if is_idle or self._writes_since_checkpoint >= self._checkpoint_threshold:
                         self._maybe_checkpoint_wal(db, force=is_idle)
+                    for listener in listeners:
+                        try:
+                            listener(command.lane, command.request_id)
+                        except Exception:
+                            pass
         except BaseException as exc:
             self._failure = exc
         finally:

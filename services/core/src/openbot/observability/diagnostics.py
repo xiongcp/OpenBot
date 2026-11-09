@@ -72,24 +72,51 @@ class ObservabilityHub:
         self._metrics.append(rec)
         return rec
 
-    def export_explicit_diagnostic_bundle(self) -> dict[str, Any]:
+    def export_explicit_diagnostic_bundle(
+        self, *, component_health: dict[str, str] | None = None
+    ) -> dict[str, Any]:
+        eff_health = self._resolve_component_health(component_health)
         return {
             "explicitly_exported": True,
             "remote_exporter_enabled": False,
             "ring_buffer_maxlen": self._max_entries,
             "redaction_hits": self._redaction_hits,
+            "component_health": eff_health,
             "logs": list(self._logs),
             "metrics": list(self._metrics),
         }
 
-    def preview_diagnostic_bundle(self) -> dict[str, Any]:
+    def preview_diagnostic_bundle(
+        self, *, component_health: dict[str, str] | None = None
+    ) -> dict[str, Any]:
+        eff_health = self._resolve_component_health(component_health)
         return {
             "files_included": ["logs.json", "metrics.json", "health_summary.json"],
             "log_entry_count": len(self._logs),
             "metric_entry_count": len(self._metrics),
             "redaction_hits": self._redaction_hits,
+            "component_health": eff_health,
             "remote_upload_enabled": False,
         }
+
+    @staticmethod
+    def _resolve_component_health(
+        component_health: dict[str, str] | None = None,
+    ) -> dict[str, str]:
+        defaults = {
+            "daemon": "UNAVAILABLE",
+            "gateway": "UNAVAILABLE",
+            "browser": "UNAVAILABLE",
+            "container": "UNAVAILABLE",
+            "keychain": "UNAVAILABLE",
+            "provider": "UNAVAILABLE",
+        }
+        if component_health:
+            for k in defaults:
+                val = component_health.get(k)
+                if val in {"OK", "WARN", "FAIL", "FIXED", "NOT_APPLICABLE", "UNAVAILABLE"}:
+                    defaults[k] = val
+        return defaults
 
 
 class RotatingRedactedLogWriter:

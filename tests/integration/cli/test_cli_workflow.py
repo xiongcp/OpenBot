@@ -4,6 +4,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from openbot.adapters.local_api.server import ApiRequest, ApiResponse
 from openbot.cli import (
     CliApiSession,
@@ -33,8 +34,18 @@ class InProcessApiTransport:
         return self._server.handle(req)
 
 
+@pytest.mark.parametrize(
+    ("outcome", "operation_state"),
+    [
+        ("CONFIRMED_SUCCEEDED", "SUCCEEDED"),
+        ("CONFIRMED_FAILED_NO_EFFECT", "FAILED"),
+        ("KEEP_UNKNOWN", "UNKNOWN"),
+    ],
+)
 def test_cli_full_task_approval_cancel_reconcile_resume_workflow_without_sqlite_bypass(
     local_api_env,
+    outcome,
+    operation_state,
 ):
     api, context, writer, tasks, ops, dispatcher, recovery, owner_token, gw_token, _ = local_api_env
     from openbot.application.resources import ResourceRequest
@@ -180,9 +191,8 @@ def test_cli_full_task_approval_cancel_reconcile_resume_workflow_without_sqlite_
             "--expected-version",
             "4",
             "--outcome",
-            "CONFIRMED_SUCCEEDED",
-            "--evidence-content",
-            "cli verified receipt",
+            outcome,
+            *([] if outcome == "KEEP_UNKNOWN" else ["--evidence-content", "cli verified receipt"]),
             "--idempotency-key",
             "cli-rec-k1",
             "--json",
@@ -190,7 +200,14 @@ def test_cli_full_task_approval_cancel_reconcile_resume_workflow_without_sqlite_
         session=session,
     )
     assert code_rec == 0
-    assert json.loads(out_rec)["operation_state"] == "SUCCEEDED"
+    assert json.loads(out_rec)["operation_state"] == operation_state
+    if outcome == "KEEP_UNKNOWN":
+        code_show, out_show = run_cli_command(
+            ["task", "show", "--task-id", task_id, "--json"], session=session
+        )
+        assert code_show == 0
+        assert json.loads(out_show)["state"] == "RECONCILING"
+        return
 
     # Resume task from RECONCILING -> QUEUED via CLI, then cancel via CLI
     code_show, out_show = run_cli_command(
@@ -306,7 +323,7 @@ def test_installed_openbot_console_script_and_loopback_daemon_subprocess_e2e(
 
     # 2. Without running daemon, --require-daemon returns exit code 2
     prof_dir = tmp_path / "prof_e2e"
-    prof_dir.mkdir(parents=True, exist_ok=True)
+    prof_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     res_h_down = subprocess.run(
         [str(openbot_bin), "health", "--profile-dir", str(prof_dir), "--require-daemon"],
         capture_output=True,
@@ -480,7 +497,7 @@ def test_installed_openbot_console_script_and_loopback_daemon_subprocess_e2e(
         assert res_dec.returncode == 0
         assert json.loads(res_dec.stdout)["operation_state"] == "READY"
 
-        # Advance task, claim, dispatch, recover epoch -> UNKNOWN -> reconcile via CLI subprocess
+        # Advance task; verify external HTTP claim/dispatch/recover-epoch are forbidden (403)
         assert (
             ses.call(
                 "POST",
@@ -489,14 +506,14 @@ def test_installed_openbot_console_script_and_loopback_daemon_subprocess_e2e(
             ).status_code
             == 200
         )
-        claim_doc = ses.call("POST", f"/v1/operations/{op_id}/claim", body={}).json()
+        assert ses.call("POST", f"/v1/operations/{op_id}/claim", body={}).status_code == 403
         assert (
             ses.call(
                 "POST",
                 f"/v1/operations/{op_id}/dispatch",
-                body={"attempt_id": claim_doc["attempt_id"]},
+                body={"attempt_id": "att_fake"},
             ).status_code
-            == 200
+            == 403
         )
         assert (
             ses.call(
@@ -504,8 +521,90 @@ def test_installed_openbot_console_script_and_loopback_daemon_subprocess_e2e(
                 "/v1/runtime/recover-epoch",
                 body={"new_epoch": "ep_2"},
             ).status_code
-            == 200
+            == 403
         )
+
+        # Simulate in-flight DISPATCHING operation before daemon crash, then restart daemon
+        daemon_proc.terminate()
+        daemon_proc.wait(timeout=5)
+        import openbot.application.operations as ops_mod
+        from openbot.application.dispatch import DispatchService
+        from openbot.application.resources import ResourceRequest
+        from openbot.cli import _seed_daemon_profile_db
+        from openbot.contracts import SchemaRegistry
+        from openbot.storage.migrate import connect
+        from openbot.storage.writer import Writer
+
+        db_conn = connect(prof_dir / "state.sqlite")
+        try:
+            ctx = _seed_daemon_profile_db(
+                db_conn,
+                profile_id="pro_test1",
+                workspace_id="wsp_test1",
+                runtime_epoch=str(meta["runtime_epoch"]),
+            )
+            apr_scope = json.loads(
+                db_conn.execute(
+                    "SELECT actor_scope_json FROM approvals WHERE approval_id=?",
+                    (apr_id,),
+                ).fetchone()[0]
+            )
+            ops_mod._AUTHORITY_INSTANCE = str(apr_scope["authority_instance"])
+        finally:
+            db_conn.close()
+        writer = Writer(prof_dir / "state.sqlite")
+        try:
+            contracts_dir = Path(__file__).resolve().parents[3] / "contracts"
+            disp = DispatchService(writer, SchemaRegistry.from_directory(contracts_dir))
+            claim_raw = writer.submit(
+                disp.claim(
+                    ctx,
+                    op_id,
+                    str(meta["runtime_epoch"]),
+                    f"exec:{meta['runtime_epoch']}",
+                    [ResourceRequest("WORKSPACE", ctx.workspace_id, expected_generation=1)],
+                    30_000,
+                    "internal-claim-e2e",
+                    999_999_999,
+                )
+            ).result(timeout=5)
+            att_id = json.loads(claim_raw)["attempt_id"]
+            writer.submit(
+                disp.begin_dispatch(
+                    ctx,
+                    op_id,
+                    att_id,
+                    str(meta["runtime_epoch"]),
+                    f"exec:{meta['runtime_epoch']}",
+                    "internal-disp-e2e",
+                    999_999_999,
+                )
+            ).result(timeout=5)
+        finally:
+            writer.close()
+
+        # Restart daemon without --epoch -> mints new random runtime_epoch and recovers to UNKNOWN
+        daemon_proc = subprocess.Popen(
+            [
+                str(openbot_bin),
+                "daemon",
+                "serve",
+                "--profile-dir",
+                str(prof_dir),
+                "--profile-id",
+                "pro_test1",
+                "--workspace-id",
+                "wsp_test1",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        assert daemon_proc.stdout is not None
+        ready_line2 = daemon_proc.stdout.readline().strip()
+        assert ready_line2, daemon_proc.stderr.read() if daemon_proc.stderr else ""
+        meta2 = json.loads(ready_line2)
+        assert meta2["runtime_epoch"] != meta["runtime_epoch"]
 
         res_rec = subprocess.run(
             [

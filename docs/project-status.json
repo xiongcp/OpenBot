@@ -1,29 +1,263 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "2.0",
   "project": "OpenBot",
-  "product_version": "1.0.0-rc.1",
+  "product_version": "0.1.0.dev0",
+  "target_product_version": "1.0.0",
   "design_baseline_version": "1.2",
   "license": "Apache-2.0",
+  "review_baseline_sha": "16aac6d449a8abceef7d2f9ea42467e91bcbe024",
+  "candidate_id": null,
+  "release_status": "NOT_QUALIFIED",
   "primary_platform": {
     "os": "Darwin",
     "arch": "arm64",
-    "status": "QUALIFIED_V1_SCOPE"
+    "minimum_version": "15",
+    "status": "TARGET_UNQUALIFIED"
   },
   "deferred_platforms": [
-    {"os": "Darwin", "arch": "x86_64", "status": "POST_V1", "task_id": "V1-058"},
-    {"os": "Windows", "arch": "AMD64", "status": "POST_V1", "task_id": "V1-056"},
-    {"os": "Linux", "arch": "x86_64", "status": "POST_V1", "task_id": "V1-057"}
+    "Darwin-x86_64",
+    "Windows-AMD64",
+    "Linux-x86_64"
   ],
+  "historical_status_ref": "docs/history/project-status-16aac6d.json",
   "capabilities": [
-    {"id": "cap.control_plane", "status": "VERIFIED", "provenance": "NATIVE"},
-    {"id": "cap.workspace_tools", "status": "VERIFIED", "provenance": "NATIVE"},
-    {"id": "cap.mcp_container_pool", "status": "VERIFIED", "provenance": "SYNTHETIC"},
-    {"id": "cap.browser_hybrid_aci_l2", "status": "VERIFIED", "provenance": "SYNTHETIC"},
-    {"id": "cap.macos_ax_hybrid_aci_l3_l4", "status": "VERIFIED", "provenance": "NATIVE"},
-    {"id": "cap.multi_provider_streaming", "status": "VERIFIED", "provenance": "SYNTHETIC"},
-    {"id": "cap.feishu_cards_v2", "status": "VERIFIED", "provenance": "SYNTHETIC"},
-    {"id": "cap.verifiable_memory", "status": "VERIFIED", "provenance": "NATIVE"},
-    {"id": "cap.durable_cron_triggers", "status": "VERIFIED", "provenance": "NATIVE"},
-    {"id": "cap.desktop_client_v1", "status": "VERIFIED", "provenance": "NATIVE"}
+    {
+      "id": "cap.control_plane",
+      "wiring": "WIRED_UNVERIFIED",
+      "qualification": "NOT_RUN",
+      "evidence_tier": null,
+      "ga_scope": "GA",
+      "modules": [
+        "services/core/src/openbot/cli.py",
+        "services/core/src/openbot/adapters/local_api/server.py"
+      ],
+      "entry_points": [
+        "CLI daemon serve -> LocalControlApiServer"
+      ],
+      "tasks": [
+        "B1",
+        "B2",
+        "B3",
+        "B4",
+        "B5",
+        "B6",
+        "B7",
+        "B8",
+        "B9"
+      ],
+      "limitations": "B1–B9 已完成本地与 macOS 15+ arm64 原生验证（随机持久身份、每次启动新 runtime_epoch、可信旧执行域回收、内部路由 403 阻断、历史幂等回执与实时执行复核分离、恢复事务原子提交、执行结果真伪绑定校验、持久容器 create-intent 归属恢复、单实例调度器与进程外 SIGKILL 四窗口零盲目重放恢复）；在 I4/J6/K4 完成前整体候选保持 NOT_QUALIFIED。",
+      "implementation": "PRESENT",
+      "status": "WIRED_UNVERIFIED"
+    },
+    {
+      "id": "cap.workspace_tools",
+      "wiring": "WIRED_UNVERIFIED",
+      "qualification": "NOT_RUN",
+      "evidence_tier": null,
+      "ga_scope": "GA",
+      "modules": [
+        "services/core/src/openbot/application/agent_runtime.py",
+        "services/core/src/openbot/tools/workspace/read.py",
+        "services/core/src/openbot/tools/workspace/patch.py"
+      ],
+      "entry_points": [
+        "daemon --workspace-root -> AgentRuntime._workspace_tool_call"
+      ],
+      "tasks": [
+        "C1",
+        "C2",
+        "C3",
+        "C5",
+        "E1",
+        "E2",
+        "E6"
+      ],
+      "limitations": "C1–C3、C5 与 E1–E2、E6 已完成接线与验证（范围内只读 POLICY_ALLOW 免人工审批并记账、写/执行逐操作 APPROVAL 与 CONSUMED 单次消费、基于真实 proposal_bytes 的多文件结构化 diff 预览与 PatchCommitJournal 崩溃对账）；C4（运行内多写范围授权）按产品决策延期至 POST_GA。",
+      "implementation": "PRESENT",
+      "status": "WIRED_UNVERIFIED"
+    },
+    {
+      "id": "cap.mcp_container_pool",
+      "wiring": "WIRED_UNVERIFIED",
+      "qualification": "NOT_RUN",
+      "evidence_tier": null,
+      "ga_scope": "GA",
+      "modules": [
+        "services/core/src/openbot/application/agent_runtime.py",
+        "services/core/src/openbot/tools/mcp/container_executor.py",
+        "services/core/src/openbot/tools/mcp/registry.py"
+      ],
+      "entry_points": [
+        "AgentRuntime._tool_call -> McpContainerExecutor / admitted MCP tools"
+      ],
+      "tasks": [
+        "E3",
+        "E4",
+        "E5",
+        "E7"
+      ],
+      "limitations": "E3–E5、E7 已完成本地与容器隔离验证（通用 McpContainerExecutor、固定镜像/包摘要准入、JCS schema 漂移隔离、第三方 MCP 注释非授权守卫、流式帧上限与进程组回收）；宿主机未安装 Docker daemon 时自动保持誠实 UNAVAILABLE 阻断。",
+      "implementation": "PRESENT",
+      "status": "WIRED_UNVERIFIED"
+    },
+    {
+      "id": "cap.browser_hybrid_aci_l2",
+      "wiring": "WIRED_UNVERIFIED",
+      "qualification": "NOT_RUN",
+      "evidence_tier": null,
+      "ga_scope": "GA",
+      "modules": [
+        "services/core/src/openbot/tools/executors/browser/session.py",
+        "services/core/src/openbot/tools/executors/browser/network_policy.py",
+        "services/core/src/openbot/tools/executors/browser/playwright_session.py",
+        "services/core/src/openbot/tools/browser/actions.py"
+      ],
+      "entry_points": [
+        "AgentRuntime._browser_open_tool_call / _browser_act_tool_call -> BrowserProfileSessionManager / PlaywrightManagedBrowserRunner"
+      ],
+      "tasks": [
+        "BR-01",
+        "BR-02",
+        "BR-03",
+        "BR-04",
+        "BR-05",
+        "BR-06",
+        "BR-07",
+        "BR-08"
+      ],
+      "limitations": "BR-01–BR-08 已在 macOS 15+ Apple Silicon 原生完成 managed_chromium（153.0.8010.12）与 system_chrome（157.0.8103.38）双模式隔离、ARIA BoundElementRef 快照、高敏 DOM 掩码、逐操作挑战审批、外部 POST 效果独立核对及真实流式模型（gpt-6-luna）端到端闭环验证；在整体 GA 候选签核前保持 NOT_RUN。",
+      "implementation": "PRESENT",
+      "status": "WIRED_UNVERIFIED"
+    },
+    {
+      "id": "cap.macos_ax_hybrid_aci_l3_l4",
+      "wiring": "NOT_WIRED",
+      "qualification": "NOT_RUN",
+      "evidence_tier": null,
+      "ga_scope": "POST_GA",
+      "modules": [
+        "services/core/src/openbot/tools/desktop/macos_ax_observer.py",
+        "services/core/src/openbot/tools/desktop/macos_ax_actions.py"
+      ],
+      "entry_points": [],
+      "tasks": [
+        "V1-079",
+        "V1-080"
+      ],
+      "limitations": "模型化 raw_nodes/TCC 参数不证明原生 AX，且此范围在 GA 后。",
+      "implementation": "PRESENT",
+      "status": "NOT_WIRED"
+    },
+    {
+      "id": "cap.multi_provider_streaming",
+      "wiring": "WIRED_UNVERIFIED",
+      "qualification": "NOT_RUN",
+      "evidence_tier": null,
+      "ga_scope": "GA",
+      "modules": [
+        "services/core/src/openbot/providers/openai_compatible.py",
+        "services/core/src/openbot/providers/anthropic.py",
+        "services/core/src/openbot/providers/ollama.py"
+      ],
+      "entry_points": [
+        "cli._build_model_callable / AgentRuntime -> OpenAICompatibleAdapter / AnthropicMessagesAdapter / OllamaLocalAdapter"
+      ],
+      "tasks": [
+        "G1",
+        "G2",
+        "G3",
+        "G4",
+        "G5"
+      ],
+      "limitations": "G1–G5 已完成统一模型工厂接线、OFFLINE/LOCAL_MODEL 出口阻断、自适应熔断器与持久预算入账；OpenAI 兼容流式协议已通过真实外部端点（gpt-6-luna LIVE_EXTERNAL）实测，Anthropic 与 Ollama 已完成本地 loopback SSE 合同实测（缺少商业 Anthropic 密钥与本机 Ollama daemon 原生模型实例）。",
+      "implementation": "PRESENT",
+      "status": "WIRED_UNVERIFIED"
+    },
+    {
+      "id": "cap.feishu_cards_v2",
+      "wiring": "WIRED_UNVERIFIED",
+      "qualification": "NOT_RUN",
+      "evidence_tier": null,
+      "ga_scope": "GA",
+      "modules": [
+        "services/core/src/openbot/adapters/local_api/client_routes.py",
+        "services/feishu_gateway/src/openbot_feishu/live_gateway.py"
+      ],
+      "entry_points": [
+        "Feishu gateway -> restricted client ingress -> AgentRuntime"
+      ],
+      "tasks": [
+        "F1",
+        "F2",
+        "F3",
+        "F4",
+        "F5",
+        "F6",
+        "F7"
+      ],
+      "limitations": "F1–F7 已完成双向卡片、幂等 Outbox 投递、挑战回调服务端鉴权、本地安全配对与心跳/DLQ 闭环，并在真实飞书租户（LIVE_EXTERNAL：wss://msg-frontier.feishu.cn 入站、四元组配对确认、免审批 workspace.read、写操作审批卡片推送、飞书端真实点击卡片 Approve 按钮回调与受管工作区文件落盘）完成端到端实测；在整体 GA 候选签核（I4/J6/K4）前保持 NOT_RUN。",
+      "implementation": "PRESENT",
+      "status": "WIRED_UNVERIFIED"
+    },
+    {
+      "id": "cap.verifiable_memory",
+      "wiring": "NOT_WIRED",
+      "qualification": "NOT_RUN",
+      "evidence_tier": null,
+      "ga_scope": "POST_GA",
+      "modules": [
+        "services/core/src/openbot/application/memory.py"
+      ],
+      "entry_points": [],
+      "tasks": [
+        "V1-083"
+      ],
+      "limitations": "模块不证明产品接线；GA 后。",
+      "implementation": "PRESENT",
+      "status": "NOT_WIRED"
+    },
+    {
+      "id": "cap.durable_cron_triggers",
+      "wiring": "NOT_WIRED",
+      "qualification": "NOT_RUN",
+      "evidence_tier": null,
+      "ga_scope": "POST_GA",
+      "modules": [
+        "services/core/src/openbot/application/cron_triggers.py"
+      ],
+      "entry_points": [],
+      "tasks": [
+        "V1-084"
+      ],
+      "limitations": "模块不证明常驻调度；GA 后。",
+      "implementation": "PRESENT",
+      "status": "NOT_WIRED"
+    },
+    {
+      "id": "cap.desktop_client_v1",
+      "wiring": "WIRED_UNVERIFIED",
+      "qualification": "NOT_RUN",
+      "evidence_tier": null,
+      "ga_scope": "GA",
+      "modules": [
+        "apps/desktop/ui/app.js",
+        "apps/desktop/src-tauri/src/lib.rs"
+      ],
+      "entry_points": [
+        "ui/app.js -> Tauri restricted commands -> authenticated API"
+      ],
+      "tasks": [
+        "H1",
+        "H2",
+        "H3",
+        "H4",
+        "H5",
+        "H6",
+        "H7"
+      ],
+      "limitations": "H1–H7 已完成多文件 diff 审批、UNKNOWN 证据核对向导、SSE 因果事件流、窗口关闭隐藏托盘、专用安全通道密钥写入、双浏览器模式设置、首开引导与中英双语/无障碍接线；最终 Developer ID 签名与公证（I4）受限于缺少 Apple 证书。",
+      "implementation": "PRESENT",
+      "status": "WIRED_UNVERIFIED"
+    }
   ]
 }

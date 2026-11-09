@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from openbot.application.doctor import DoctorService
 from openbot.cli import run_cli_command
 from openbot.domain.clock import ClockSnapshot, SleepWakeDetector
 from openbot.observability.diagnostics import (
@@ -125,3 +126,28 @@ def test_v1_072_074_circuit_breaker_step_resume_and_doctor_fix_safe(tmp_path: Pa
     if sys.platform != "win32":
         assert (os.lstat(tok).st_mode & 0o077) == 0
     assert not (prof / "stale_daemon.pid").exists()
+
+
+@pytest.mark.parametrize(
+    ("platform_name", "binary_present", "expected"),
+    [
+        ("linux", False, "NOT_APPLICABLE"),
+        ("linux", True, "NOT_APPLICABLE"),
+        ("darwin", False, "FAIL"),
+        ("darwin", True, "OK"),
+    ],
+)
+def test_doctor_keychain_probe_respects_platform(
+    tmp_path: Path, monkeypatch, platform_name: str, binary_present: bool, expected: str
+) -> None:
+    original_is_file = Path.is_file
+    monkeypatch.setattr(sys, "platform", platform_name)
+    monkeypatch.setattr(
+        Path,
+        "is_file",
+        lambda p: binary_present if str(p) == "/usr/bin/security" else original_is_file(p),
+    )
+    report = DoctorService(tmp_path).run_diagnostics(fix_safe=True)
+    probe = next(p for p in report["probes"] if p["probe_id"] == "macos_keychain")
+    assert probe["status"] == expected
+    assert report["status"] == ("ATTENTION_REQUIRED" if expected == "FAIL" else "PASS")

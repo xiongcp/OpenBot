@@ -21,9 +21,11 @@ _KINDS = frozenset(
         "MODEL_REQUESTED",
         "MODEL_RETURNED",
         "TOOL_PROPOSED",
+        "POLICY_ALLOWED",
         "WAITING_APPROVAL",
         "TOOL_DISPATCHED",
         "TOOL_RETURNED",
+        "TASK_TODO_UPDATED",
         "OUTCOME_VERIFIED",
         "RUN_FINISHED",
         "RUN_INTERRUPTED",
@@ -53,6 +55,10 @@ _DATA_KEYS = frozenset(
         "summary_key",
         "effect",
         "usage_estimated",
+        "policy_version",
+        "reason_code",
+        "items",
+        "count",
     }
 )
 _TERMINAL = frozenset({"SUCCEEDED", "PARTIAL", "FAILED", "CANCELLED"})
@@ -60,13 +66,71 @@ _RUN_OUTCOMES = _TERMINAL | frozenset({"INTERRUPTED"})
 
 
 DEFAULT_WORKSPACE_TOOLS = "READ"
+DEFAULT_APPROVAL_TTL_MINUTES = 1440
+DEFAULT_BROWSER_MODE = "managed_chromium"
 MAX_STEPS_LIMIT = 200
+MAX_POLICY_RULES = 64
+MAX_BROWSER_DOMAINS = 64
 WORKSPACE_TOOL_LEVELS = frozenset({"OFF", "READ", "READ_WRITE"})
+BROWSER_MODES = frozenset({"managed_chromium", "system_chrome"})
+_WORKSPACE_TOOL_RANK = {"OFF": 0, "READ": 1, "READ_WRITE": 2}
+_MODE_RANK = {"OFFLINE": 0, "LOCAL_MODEL": 1, "CONNECTED": 2}
+
+
+def _is_immediate_activation(
+    current_cfg: dict[str, Any], candidate: dict[str, Any], changed: list[str]
+) -> bool:
+    for key in changed:
+        if key == "locale":
+            continue
+        if key == "workspace_tools":
+            cur_wt = str(current_cfg.get("workspace_tools", DEFAULT_WORKSPACE_TOOLS))
+            if _WORKSPACE_TOOL_RANK.get(candidate["workspace_tools"], 2) >= (
+                _WORKSPACE_TOOL_RANK.get(cur_wt, 1)
+            ):
+                return False
+            continue
+        if key == "mode":
+            if _MODE_RANK.get(candidate["mode"], 2) >= _MODE_RANK.get(
+                str(current_cfg.get("mode", "CONNECTED")), 2
+            ):
+                return False
+            continue
+        if key in {"mcp_enabled", "skill_enabled", "feishu_enabled"}:
+            if not (current_cfg.get(key) is True and candidate[key] is False):
+                return False
+            continue
+        if key == "browser_allowed_domains":
+            cur_doms = set(current_cfg.get("browser_allowed_domains", []))
+            cand_doms = set(candidate.get("browser_allowed_domains", []))
+            if not (cand_doms < cur_doms):
+                return False
+            continue
+        if key == "policy_rules":
+            cur_rules = current_cfg.get("policy_rules", [])
+            cand_rules = candidate.get("policy_rules", [])
+            cur_allow = {(r["tool"], r["path_glob"]) for r in cur_rules if r["effect"] == "ALLOW"}
+            cand_allow = {(r["tool"], r["path_glob"]) for r in cand_rules if r["effect"] == "ALLOW"}
+            cur_deny = {(r["tool"], r["path_glob"]) for r in cur_rules if r["effect"] == "DENY"}
+            cand_deny = {(r["tool"], r["path_glob"]) for r in cand_rules if r["effect"] == "DENY"}
+            if not (cand_allow <= cur_allow and cand_deny >= cur_deny):
+                return False
+            continue
+        return False
+    return True
 
 
 class ClientState:
-    def __init__(self, writer: Writer, context: InboundContext, redactor: RedactionPipeline):
+    def __init__(
+        self,
+        writer: Writer,
+        context: InboundContext,
+        redactor: RedactionPipeline,
+        *,
+        system_chrome_validator: Callable[[], bool] | None = None,
+    ):
         self.writer, self.context, self.redactor = writer, context, redactor
+        self.system_chrome_validator = system_chrome_validator
 
     def _settings(self, db: sqlite3.Connection) -> dict[str, Any]:
         mode = authorize(db, self.context)
@@ -77,10 +141,14 @@ class ClientState:
         ).fetchone()
         if row:
             receipt = dict(strict_json(row[0])["receipt"])
-            # ADR-0014: fields added later take their least-privileged documented default.
-            receipt["config"] = {"workspace_tools": DEFAULT_WORKSPACE_TOOLS} | dict(
-                receipt["config"]
-            )
+            # ADR-0014 / ADR-0017 / ADR-0022: fields added later take least-privileged defaults.
+            receipt["config"] = {
+                "workspace_tools": DEFAULT_WORKSPACE_TOOLS,
+                "approval_ttl_minutes": DEFAULT_APPROVAL_TTL_MINUTES,
+                "policy_rules": [],
+                "browser_mode": DEFAULT_BROWSER_MODE,
+                "browser_allowed_domains": [],
+            } | dict(receipt["config"])
             return receipt
         return {
             "revision": 0,
@@ -93,6 +161,10 @@ class ClientState:
                 "skill_enabled": True,
                 "mcp_enabled": False,
                 "feishu_enabled": False,
+                "approval_ttl_minutes": DEFAULT_APPROVAL_TTL_MINUTES,
+                "policy_rules": [],
+                "browser_mode": DEFAULT_BROWSER_MODE,
+                "browser_allowed_domains": [],
             },
         }
 
@@ -100,7 +172,7 @@ class ClientState:
         return self.writer.read(self._settings)
 
     def _validate_config(self, config: Any) -> dict[str, Any]:
-        expected = {
+        required = {
             "locale",
             "model",
             "mode",
@@ -110,8 +182,18 @@ class ClientState:
             "mcp_enabled",
             "feishu_enabled",
         }
-        if not isinstance(config, dict) or set(config) != expected:
+        optional = {
+            "approval_ttl_minutes",
+            "policy_rules",
+            "browser_mode",
+            "browser_allowed_domains",
+        }
+        if not isinstance(config, dict) or not (required <= set(config) <= (required | optional)):
             raise ContractError("CLIENT_CONFIG_FIELDS_INVALID")
+        approval_ttl = config.get("approval_ttl_minutes", DEFAULT_APPROVAL_TTL_MINUTES)
+        raw_rules = config.get("policy_rules", [])
+        browser_mode = config.get("browser_mode", DEFAULT_BROWSER_MODE)
+        raw_domains = config.get("browser_allowed_domains", [])
         if (
             type(config["locale"]) is not str
             or type(config["mode"]) is not str
@@ -129,9 +211,65 @@ class ClientState:
                 for k in ("skill_enabled", "mcp_enabled", "feishu_enabled")
             )
             or (config["mode"] == "OFFLINE" and config["feishu_enabled"])
+            or type(approval_ttl) is not int
+            or not 5 <= approval_ttl <= 10080
+            or not isinstance(raw_rules, list)
+            or len(raw_rules) > MAX_POLICY_RULES
+            or type(browser_mode) is not str
+            or browser_mode not in BROWSER_MODES
+            or not isinstance(raw_domains, list)
+            or len(raw_domains) > MAX_BROWSER_DOMAINS
         ):
             raise ContractError("CLIENT_CONFIG_INVALID")
-        raw = canonicalize(config).decode()
+        if (
+            browser_mode == "system_chrome"
+            and self.system_chrome_validator is not None
+            and not self.system_chrome_validator()
+        ):
+            raise ContractError("SYSTEM_CHROME_INCOMPATIBLE_OR_MISSING")
+        validated_domains: list[str] = []
+        for dom in raw_domains:
+            if (
+                type(dom) is not str
+                or not 1 <= len(dom.strip()) <= 253
+                or "\x00" in dom
+                or "://" in dom
+                or "/" in dom
+                or ".." in dom
+                or not re.fullmatch(r"(\*\.)?[A-Za-z0-9][A-Za-z0-9.-]{0,251}", dom.strip())
+            ):
+                raise ContractError("CLIENT_CONFIG_BROWSER_DOMAINS_INVALID")
+            validated_domains.append(dom.strip().lower())
+        validated_rules: list[dict[str, str]] = []
+        for rule in raw_rules:
+            if (
+                not isinstance(rule, dict)
+                or set(rule) != {"effect", "tool", "path_glob"}
+                or rule.get("effect") not in {"ALLOW", "DENY"}
+                or type(rule.get("tool")) is not str
+                or not re.fullmatch(r"(\*|[a-z][a-z0-9_.-]{1,127})", rule["tool"])
+                or type(rule.get("path_glob")) is not str
+                or not 1 <= len(rule["path_glob"].strip()) <= 512
+                or "\x00" in rule["path_glob"]
+                or rule["path_glob"].strip().startswith("/")
+                or ".." in rule["path_glob"].replace("\\", "/").split("/")
+            ):
+                raise ContractError("CLIENT_CONFIG_POLICY_RULES_INVALID")
+            validated_rules.append(
+                {
+                    "effect": str(rule["effect"]),
+                    "tool": str(rule["tool"]),
+                    "path_glob": str(rule["path_glob"]).strip(),
+                }
+            )
+        normalized = {
+            **config,
+            "approval_ttl_minutes": approval_ttl,
+            "policy_rules": validated_rules,
+            "browser_mode": browser_mode,
+            "browser_allowed_domains": validated_domains,
+        }
+        raw = canonicalize(normalized).decode()
         if (
             self.redactor.sanitize_sink(
                 sink="ui_event", text=raw, data_class="WORKSPACE"
@@ -139,7 +277,7 @@ class ClientState:
             != raw
         ):
             raise ContractError("CLIENT_CONFIG_SECRET_FORBIDDEN")
-        return dict(config)
+        return normalized
 
     def preview(self, raw: str | bytes) -> dict[str, Any]:
         doc = strict_json(raw)
@@ -151,13 +289,15 @@ class ClientState:
         current = self.settings()
         if current["revision"] != doc["expected_revision"]:
             raise RequestConflict("CLIENT_REVISION_CONFLICT")
-        binding = {"profile_id": self.context.profile_id, **doc}
-        changed = [k for k in sorted(candidate) if candidate[k] != current["config"][k]]
+        normalized_doc = {"expected_revision": doc["expected_revision"], "config": candidate}
+        binding = {"profile_id": self.context.profile_id, **normalized_doc}
+        changed = [k for k in sorted(candidate) if candidate[k] != current["config"].get(k)]
+        immediate = _is_immediate_activation(current["config"], candidate, changed)
         return {
-            **doc,
+            **normalized_doc,
             "preview_hash": hashlib.sha256(canonicalize(binding)).hexdigest(),
             "changes": changed,
-            "activation": "APPLIED" if set(changed) <= {"locale"} else "NEXT_RUN",
+            "activation": "APPLIED" if immediate else "NEXT_RUN",
         }
 
     def _write(
@@ -264,8 +404,16 @@ class ClientState:
                 raise RequestConflict("CLIENT_PREVIEW_STALE_OR_CHANGED")
             revision = current["revision"] + 1
             if any(
-                candidate[k] != current["config"][k]
-                for k in ("mode", "mcp_enabled", "skill_enabled", "feishu_enabled")
+                candidate[k] != current["config"].get(k)
+                for k in (
+                    "mode",
+                    "mcp_enabled",
+                    "skill_enabled",
+                    "feishu_enabled",
+                    "policy_rules",
+                    "browser_mode",
+                    "browser_allowed_domains",
+                )
             ):
                 rules = strict_json(
                     db.execute(
@@ -274,6 +422,9 @@ class ClientState:
                     ).fetchone()[0]
                 )
                 rules["client_control_revision"] = revision
+                rules["policy_rules"] = candidate["policy_rules"]
+                rules["browser_mode"] = candidate["browser_mode"]
+                rules["browser_allowed_domains"] = candidate["browser_allowed_domains"]
                 policy_version = int(
                     db.execute("SELECT max(version)+1 FROM policy_revisions").fetchone()[0]
                 )
