@@ -1,0 +1,50 @@
+{
+  "source_base_sha": "16aac6d449a8abceef7d2f9ea42467e91bcbe024",
+  "dirty_worktree": true,
+  "candidate_id": null,
+  "scope": "B1/B2 local only; B3/BR and release not qualified",
+  "checks": [
+    {
+      "name": "bootstrap-native",
+      "command": [
+        ".venv/bin/python",
+        "-m",
+        "pytest",
+        "-q",
+        "tests/integration/cli/test_trusted_bootstrap.py",
+        "--tb=short"
+      ],
+      "started_at": "2026-11-06T08:46:21.683914+00:00",
+      "ended_at": "2026-11-06T08:46:23.942946+00:00",
+      "exit_code": 0,
+      "log": "evidence/ga/local-20261106/b1-b2/final-supplemental/bootstrap-native.log",
+      "log_sha256": "89869e110d9f9d92fe22a3e6bcc2589d392c31e20ccd3fb77ba5b3148a44fca7"
+    },
+    {
+      "name": "status",
+      "command": [
+        ".venv/bin/python",
+        "scripts/generate_public_status.py",
+        "--check"
+      ],
+      "started_at": "2026-11-06T08:46:23.943068+00:00",
+      "ended_at": "2026-11-06T08:46:23.966800+00:00",
+      "exit_code": 0,
+      "log": "evidence/ga/local-20261106/b1-b2/final-supplemental/status.log",
+      "log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "diff-check",
+      "command": [
+        "git",
+        "diff",
+        "--check"
+      ],
+      "started_at": "2026-11-06T08:46:23.966866+00:00",
+      "ended_at": "2026-11-06T08:46:23.992564+00:00",
+      "exit_code": 0,
+      "log": "evidence/ga/local-20261106/b1-b2/final-supplemental/diff-check.log",
+      "log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  ]
+}

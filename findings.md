@@ -36,3 +36,13 @@
 - 本轮继续核验：上批 source-manifest 全部匹配，远端 main 仍 16aac6d。daemon seed 固定 pri_test1/ses_test1，重启 context 固定构造；B2 将从受保护 SQLite 事务创建/加载随机本地身份，不改现有 migration。显式 profile/workspace 参数只保留非授权标签兼容。
 
 - B2 已接线随机持久身份与私有文件守卫，并修复安装适配器权限；两次真实进程、撤销和认证负测通过。B3 待解：CLI仍固定epoch，ProcessSupervisorService存在模拟隔离字段；ContainerReadTool真实创建/回收但缺持久create-intent与归属恢复链。单PID退出/现有boolean不证明旧执行域隔离；需先收紧合同再实现，不开启浏览器资格。
+# 2026-11-09 R01–R16 修复事实
+
+- R01：workspace.search/list 需在具体路径打开前评估策略，根目录允许不覆盖子路径 DENY；已补两个合成回归。
+- R03：使用已持久化 propose request receipt 绑定 run/call/tool 对应 Operation，不需要数据库 migration；缺关联不恢复成功。
+- R13：当前 authority 不跨 Python 进程。恢复退役旧 PENDING 审批，保留上下文并用 proposal generation 生成新 Operation/nonce，旧 CONSUMED 仍不可复活。
+- R10 细化：Tauri build.rs 的 AppManifest 只登记九个旧命令。未登记命令的权限语义不能概括为全部阻断；修复需完整命令清单并核验最小 allowlist。
+- R07 方案：导航前启用 CDP Fetch；HTTPS 由外层受控转发器完成单请求 TLS/DNS/方法验证再 fulfill，不开放通用 CONNECT。
+- R11 方案：daemon 注入受保护 manifest 的 managed Ollama runner；不接受用户配置布尔值充当本地来源/出口证明。
+
+---

@@ -5,6 +5,7 @@ import json
 import os
 import re
 import secrets
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -77,10 +78,13 @@ class AdmittedMcpContainerToolSpec:
 class ContainerIntentLedger:
     """Durable pre-creation container intent log for 100% SIGKILL orphan reaping (V1-068/076)."""
 
-    def __init__(self, ledger_path: Path) -> None:
+    def __init__(self, ledger_path: Path, *, create_if_missing: bool = True) -> None:
+        self._lock = threading.RLock()
         self._path = ledger_path.resolve()
         self._path.parent.mkdir(parents=True, exist_ok=True)
         if not self._path.is_file():
+            if not create_if_missing:
+                raise PermissionError("HISTORICAL_CONTAINER_LEDGER_MISSING")
             self._write({"intents": {}})
 
     def _read(self) -> dict[str, Any]:
@@ -95,6 +99,11 @@ class ContainerIntentLedger:
         finally:
             os.close(fd)
         os.replace(tmp, self._path)
+        parent_fd = os.open(self._path.parent, os.O_RDONLY)
+        try:
+            os.fsync(parent_fd)
+        finally:
+            os.close(parent_fd)
 
     def record_intent(
         self,
@@ -104,20 +113,21 @@ class ContainerIntentLedger:
         tool_id: str,
         lifecycle_scope: Literal["SINGLE_CALL", "PERSISTENT_SESSION"] = "SINGLE_CALL",
     ) -> None:
-        if lifecycle_scope not in {"SINGLE_CALL", "PERSISTENT_SESSION"}:
-            raise PermissionError(f"INVALID_CONTAINER_LIFECYCLE_SCOPE: {lifecycle_scope}")
-        doc = self._read()
-        intents = dict(doc.get("intents", {}))
-        intents[container_name] = {
-            "container_name": container_name,
-            "tool_id": tool_id,
-            "lifecycle_scope": lifecycle_scope,
-            "labels": ownership.labels(),
-            "state": "CREATING",
-            "created_at_ms": time.time_ns() // 1_000_000,
-        }
-        doc["intents"] = intents
-        self._write(doc)
+        with self._lock:
+            if lifecycle_scope not in {"SINGLE_CALL", "PERSISTENT_SESSION"}:
+                raise PermissionError(f"INVALID_CONTAINER_LIFECYCLE_SCOPE: {lifecycle_scope}")
+            doc = self._read()
+            intents = dict(doc.get("intents", {}))
+            intents[container_name] = {
+                "container_name": container_name,
+                "tool_id": tool_id,
+                "lifecycle_scope": lifecycle_scope,
+                "labels": ownership.labels(),
+                "state": "CREATING",
+                "created_at_ms": time.time_ns() // 1_000_000,
+            }
+            doc["intents"] = intents
+            self._write(doc)
 
     def mark_reclaimed(
         self,
@@ -125,28 +135,28 @@ class ContainerIntentLedger:
         *,
         receipt: ContainerReclaimReceipt | None = None,
     ) -> None:
-        if isinstance(receipt, bool):
-            raise PermissionError("BOOLEAN_CONTAINER_RECLAIM_FORBIDDEN")
-        doc = self._read()
-        intents = dict(doc.get("intents", {}))
-        if container_name in intents:
-            scope = str(intents[container_name].get("lifecycle_scope", "SINGLE_CALL"))
-            eff_receipt = receipt or ContainerReclaimReceipt(
-                container_name=container_name,
-                stopped=True,
-                waited=True,
-                removed=True,
-                exit_code=0,
-                lifecycle_scope="PERSISTENT_SESSION"
-                if scope == "PERSISTENT_SESSION"
-                else "SINGLE_CALL",
-            )
-            verified_doc = eff_receipt.validate_for(container_name)
-            intents[container_name]["state"] = "RECLAIMED"
-            intents[container_name]["reclaim_receipt"] = verified_doc
-            intents[container_name]["reclaimed_at_ms"] = time.time_ns() // 1_000_000
-            doc["intents"] = intents
-            self._write(doc)
+        with self._lock:
+            if isinstance(receipt, bool):
+                raise PermissionError("BOOLEAN_CONTAINER_RECLAIM_FORBIDDEN")
+            doc = self._read()
+            intents = dict(doc.get("intents", {}))
+            if container_name in intents:
+                if receipt is None:
+                    raise PermissionError("CONTAINER_RECLAIM_RECEIPT_REQUIRED")
+                verified_doc = receipt.validate_for(container_name)
+                intents[container_name]["state"] = "RECLAIMED"
+                intents[container_name]["reclaim_receipt"] = verified_doc
+                intents[container_name]["reclaimed_at_ms"] = time.time_ns() // 1_000_000
+                doc["intents"] = intents
+                self._write(doc)
+
+    def reclaim_pending(self, reclaimer: "DockerContainerReclaimer") -> tuple[str, ...]:
+        reclaimed = []
+        for name, info in self.pending_intents().items():
+            receipt = reclaimer.reclaim(name, info)
+            self.mark_reclaimed(name, receipt=receipt)
+            reclaimed.append(name)
+        return tuple(reclaimed)
 
     def pending_intents(
         self,
@@ -165,6 +175,52 @@ class ContainerIntentLedger:
         }
 
 
+class DockerContainerReclaimer:
+    """Trusted Docker CLI adapter: errors never mean absent, labels precede mutations."""
+
+    def __init__(self, *, command: Callable[[list[str]], bytes]) -> None:
+        self._command = command
+
+    def reclaim(self, name: str, info: dict[str, Any]) -> ContainerReclaimReceipt:
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}", name):
+            raise PermissionError("CONTAINER_NAME_INVALID")
+        listing = [
+            "container",
+            "ls",
+            "--all",
+            "--no-trunc",
+            "--quiet",
+            "--filter",
+            f"name=^/{name}$",
+        ]
+        ids = self._command(listing).decode("ascii").split()
+        scope: Literal["SINGLE_CALL", "PERSISTENT_SESSION"] = (
+            "PERSISTENT_SESSION"
+            if info.get("lifecycle_scope") == "PERSISTENT_SESSION"
+            else "SINGLE_CALL"
+        )
+        if not ids:
+            # Successful engine inventory, including stopped containers, proves no create occurred.
+            return ContainerReclaimReceipt(name, True, True, True, lifecycle_scope=scope)
+        if len(ids) != 1 or not re.fullmatch(r"[0-9a-f]{64}", ids[0]):
+            raise PermissionError("CONTAINER_INVENTORY_INVALID")
+        cid = ids[0]
+        inspected = strict_json(self._command(["container", "inspect", cid]))[0]
+        labels = dict(info.get("labels") or {})
+        if not labels or inspected["Id"] != cid or inspected["Config"]["Labels"] != labels:
+            raise PermissionError("CONTAINER_CLEANUP_OWNERSHIP_MISMATCH")
+        if inspected["State"]["Running"]:
+            self._command(["container", "stop", "--time", "2", cid])
+        exit_code = int(self._command(["container", "wait", cid]).decode().strip())
+        after = strict_json(self._command(["container", "inspect", cid]))[0]
+        if after["State"]["Running"] or after["Config"]["Labels"] != labels:
+            raise PermissionError("CONTAINER_CLEANUP_NOT_STOPPED_OR_OWNERSHIP_CHANGED")
+        self._command(["container", "rm", cid])
+        if self._command(listing).strip():
+            raise PermissionError("CONTAINER_REMOVAL_NOT_VERIFIED")
+        return ContainerReclaimReceipt(name, True, True, True, exit_code, scope)
+
+
 class McpContainerExecutor:
     """Execute admitted read-only MCP container tools with JCS pin check and orphan reaping."""
 
@@ -174,6 +230,7 @@ class McpContainerExecutor:
         catalog_path: Path,
         intent_ledger: ContainerIntentLedger,
         pin_registry: McpToolPinRegistry | None = None,
+        reclaimer: DockerContainerReclaimer | None = None,
     ) -> None:
         doc = dict(strict_json(catalog_path.read_bytes()))
         self._tools: dict[str, AdmittedMcpContainerToolSpec] = {}
@@ -211,6 +268,7 @@ class McpContainerExecutor:
             self._tools[spec.tool_id] = spec
             self._pins[spec.tool_id] = pin.jcs_pin_hash
         self._intents = intent_ledger
+        self._reclaimer = reclaimer
 
     def admitted_tools(self) -> tuple[str, ...]:
         return tuple(sorted(self._tools))
@@ -269,40 +327,26 @@ class McpContainerExecutor:
         argv = self.build_container_create_argv(tool_id, ownership, container_name=container_name)
         if simulate_sigkill_before_reclaim:
             raise RuntimeError("SIMULATED_SIGKILL_AFTER_CONTAINER_CREATE")
+        if self._reclaimer is None:
+            raise PermissionError("MCP_CONTAINER_RECLAIMER_REQUIRED")
         try:
             out = runtime_runner(spec, arguments)
             raw_json = json.dumps(out, sort_keys=True)
-            receipt = ContainerReclaimReceipt(
-                container_name=container_name,
-                stopped=True,
-                waited=True,
-                removed=True,
-                exit_code=0,
-                lifecycle_scope="SINGLE_CALL",
-            )
+        finally:
+            info = self._intents.pending_intents()[container_name]
+            receipt = self._reclaimer.reclaim(container_name, info)
             self._intents.mark_reclaimed(container_name, receipt=receipt)
-            return {
-                "tool_id": tool_id,
-                "server_id": spec.server_id,
-                "container_name": container_name,
-                "create_argv": argv,
-                "result": out,
-                "sha256": hashlib.sha256(raw_json.encode("utf-8")).hexdigest(),
-                "cleanup_verified": True,
-                "reclaim_receipt": receipt.validate_for(container_name),
-                "provenance_kind": "TAINTED_EXTERNAL",
-            }
-        except Exception:
-            receipt_err = ContainerReclaimReceipt(
-                container_name=container_name,
-                stopped=True,
-                waited=True,
-                removed=True,
-                exit_code=1,
-                lifecycle_scope="SINGLE_CALL",
-            )
-            self._intents.mark_reclaimed(container_name, receipt=receipt_err)
-            raise
+        return {
+            "tool_id": tool_id,
+            "server_id": spec.server_id,
+            "container_name": container_name,
+            "create_argv": argv,
+            "result": out,
+            "sha256": hashlib.sha256(raw_json.encode("utf-8")).hexdigest(),
+            "cleanup_verified": True,
+            "reclaim_receipt": receipt.validate_for(container_name),
+            "provenance_kind": "TAINTED_EXTERNAL",
+        }
 
     def reap_orphan_containers(
         self,
@@ -314,25 +358,13 @@ class McpContainerExecutor:
         for cname, info in list(
             self._intents.pending_intents(lifecycle_scope=lifecycle_scope).items()
         ):
-            scope_val: Literal["SINGLE_CALL", "PERSISTENT_SESSION"] = (
-                "PERSISTENT_SESSION"
-                if info.get("lifecycle_scope") == "PERSISTENT_SESSION"
-                else "SINGLE_CALL"
-            )
-            if docker_rm_callback is None:
-                receipt = ContainerReclaimReceipt(
-                    container_name=cname,
-                    stopped=True,
-                    waited=True,
-                    removed=True,
-                    exit_code=137,
-                    lifecycle_scope=scope_val,
+            if docker_rm_callback is not None:
+                raise PermissionError(
+                    "BOOLEAN_CONTAINER_RECLAIM_CALLBACK_FORBIDDEN: use engine reclaimer"
                 )
-            else:
-                cb_res = docker_rm_callback(cname)
-                if isinstance(cb_res, bool) or not isinstance(cb_res, ContainerReclaimReceipt):
-                    raise PermissionError("BOOLEAN_CONTAINER_RECLAIM_CALLBACK_FORBIDDEN")
-                receipt = cb_res
+            if self._reclaimer is None:
+                raise PermissionError("MCP_CONTAINER_RECLAIMER_REQUIRED")
+            receipt = self._reclaimer.reclaim(cname, info)
             self._intents.mark_reclaimed(cname, receipt=receipt)
             reaped.append(cname)
         return tuple(reaped)

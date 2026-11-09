@@ -324,8 +324,12 @@ $('reconcile-form')?.addEventListener('submit', event => {
   });
 });
 $('settings-form').addEventListener('input', () => { settingsDirty = true; preview = null; $('settings-preview').hidden = true; });
+$('settings-form').elements.namedItem('provider').addEventListener('change', event => {
+  const provider = event.target.value === 'openai_compatible' ? 'openai' : event.target.value;
+  $('settings-form').elements.namedItem('secret_ref').value = `keychain:provider:${provider}:default`;
+});
 $('settings-form').addEventListener('submit', event => { event.preventDefault(); action(async () => {
-  const data = new FormData($('settings-form')), config = Object.fromEntries(['locale','model','mode','workspace_tools','browser_mode'].map(k => [k,data.get(k)]));
+  const data = new FormData($('settings-form')), config = { ...snapshot.settings.config, ...Object.fromEntries(['locale','model','mode','workspace_tools','browser_mode','provider','endpoint','secret_ref'].map(k => [k,data.get(k)])) };
   config.max_steps = Number(data.get('max_steps'));
   const rawDoms = String(data.get('browser_allowed_domains') || '').trim();
   config.browser_allowed_domains = rawDoms ? rawDoms.split(',').map(s => s.trim()).filter(Boolean) : [];

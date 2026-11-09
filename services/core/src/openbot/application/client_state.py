@@ -7,6 +7,7 @@ import sqlite3
 import time
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import urlsplit
 
 from openbot.application.operations import task_record
 from openbot.contracts import ContractError, canonicalize, strict_json
@@ -75,6 +76,15 @@ WORKSPACE_TOOL_LEVELS = frozenset({"OFF", "READ", "READ_WRITE"})
 BROWSER_MODES = frozenset({"managed_chromium", "system_chrome"})
 _WORKSPACE_TOOL_RANK = {"OFF": 0, "READ": 1, "READ_WRITE": 2}
 _MODE_RANK = {"OFFLINE": 0, "LOCAL_MODEL": 1, "CONNECTED": 2}
+_TOOL_SWITCHES = frozenset(
+    {"exec_enabled", "web_fetch_enabled", "browser_enabled", "git_tools_enabled", "todo_enabled"}
+)
+_PRODUCTION_DEFAULTS: dict[str, Any] = {
+    "provider": "openai_compatible",
+    "endpoint": "",
+    "secret_ref": "keychain:provider:openai:default",
+    **dict.fromkeys(_TOOL_SWITCHES, False),
+}
 
 
 def _is_immediate_activation(
@@ -96,7 +106,7 @@ def _is_immediate_activation(
             ):
                 return False
             continue
-        if key in {"mcp_enabled", "skill_enabled", "feishu_enabled"}:
+        if key in {"mcp_enabled", "skill_enabled", "feishu_enabled"} | _TOOL_SWITCHES:
             if not (current_cfg.get(key) is True and candidate[key] is False):
                 return False
             continue
@@ -143,6 +153,7 @@ class ClientState:
             receipt = dict(strict_json(row[0])["receipt"])
             # ADR-0014 / ADR-0017 / ADR-0022: fields added later take least-privileged defaults.
             receipt["config"] = {
+                **_PRODUCTION_DEFAULTS,
                 "workspace_tools": DEFAULT_WORKSPACE_TOOLS,
                 "approval_ttl_minutes": DEFAULT_APPROVAL_TTL_MINUTES,
                 "policy_rules": [],
@@ -153,6 +164,7 @@ class ClientState:
         return {
             "revision": 0,
             "config": {
+                **_PRODUCTION_DEFAULTS,
                 "locale": "zh-CN",
                 "model": "gpt-5.5",
                 "mode": mode,
@@ -187,13 +199,69 @@ class ClientState:
             "policy_rules",
             "browser_mode",
             "browser_allowed_domains",
-        }
+            "provider",
+            "endpoint",
+            "secret_ref",
+            "context_window_tokens",
+            "max_output_tokens",
+        } | _TOOL_SWITCHES
         if not isinstance(config, dict) or not (required <= set(config) <= (required | optional)):
             raise ContractError("CLIENT_CONFIG_FIELDS_INVALID")
         approval_ttl = config.get("approval_ttl_minutes", DEFAULT_APPROVAL_TTL_MINUTES)
         raw_rules = config.get("policy_rules", [])
         browser_mode = config.get("browser_mode", DEFAULT_BROWSER_MODE)
         raw_domains = config.get("browser_allowed_domains", [])
+        production = _PRODUCTION_DEFAULTS | {
+            k: config[k] for k in config if k in _PRODUCTION_DEFAULTS
+        }
+        if (
+            production["provider"] not in {"openai", "openai_compatible", "anthropic", "ollama"}
+            or any(type(production[k]) is not bool for k in _TOOL_SWITCHES)
+            or type(production["endpoint"]) is not str
+            or len(production["endpoint"]) > 2048
+            or type(production["secret_ref"]) is not str
+            or re.fullmatch(
+                r"keychain:provider:(openai|openai_compatible|anthropic|ollama):[A-Za-z0-9][A-Za-z0-9._-]{0,95}",
+                production["secret_ref"],
+            )
+            is None
+        ):
+            raise ContractError("CLIENT_CONFIG_PROVIDER_INVALID")
+        endpoint = production["endpoint"]
+        if endpoint:
+            try:
+                parsed = urlsplit(endpoint)
+                valid_endpoint = (
+                    bool(parsed.hostname)
+                    and not parsed.username
+                    and not parsed.password
+                    and not parsed.query
+                    and not parsed.fragment
+                    and not any(c.isspace() or ord(c) < 32 for c in endpoint)
+                    and (parsed.port is None or 1 <= parsed.port <= 65535)
+                    and (
+                        parsed.scheme == "https"
+                        or (
+                            parsed.scheme == "http"
+                            and parsed.hostname in {"127.0.0.1", "localhost", "::1"}
+                        )
+                    )
+                )
+            except ValueError:
+                valid_endpoint = False
+            if not valid_endpoint:
+                raise ContractError("CLIENT_CONFIG_ENDPOINT_INVALID")
+        for field in ("context_window_tokens", "max_output_tokens"):
+            if field in config and (
+                type(config[field]) is not int or not 1 <= config[field] <= 2_000_000
+            ):
+                raise ContractError("CLIENT_CONFIG_MODEL_WINDOW_INVALID")
+        if (
+            "context_window_tokens" in config
+            and "max_output_tokens" in config
+            and config["max_output_tokens"] >= config["context_window_tokens"]
+        ):
+            raise ContractError("CLIENT_CONFIG_MODEL_WINDOW_INVALID")
         if (
             type(config["locale"]) is not str
             or type(config["mode"]) is not str
@@ -263,6 +331,7 @@ class ClientState:
                 }
             )
         normalized = {
+            **production,
             **config,
             "approval_ttl_minutes": approval_ttl,
             "policy_rules": validated_rules,

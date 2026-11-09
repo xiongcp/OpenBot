@@ -4,7 +4,7 @@ import difflib
 import hashlib
 import re
 import sqlite3
-from typing import Any
+from typing import Any, cast
 
 from openbot.application.agent_runtime import AgentRuntime
 from openbot.application.client_state import ClientState
@@ -32,6 +32,18 @@ class ClientRoutes:
         return self.state.redactor.sanitize_sink(
             sink="ui_event", text=text, data_class="WORKSPACE"
         ).sanitized_text[:4096]
+
+    def _safe_preview(self, value: Any) -> Any:
+        """Scrub every textual leaf, including structured arguments and file paths."""
+        if isinstance(value, str):
+            return self.state.redactor.sanitize_sink(
+                sink="ui_event", text=value, data_class="WORKSPACE"
+            ).sanitized_text
+        if isinstance(value, dict):
+            return {self._safe_preview(k): self._safe_preview(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self._safe_preview(item) for item in value]
+        return value
 
     def runs(self) -> dict[str, Any]:
         ctx = self.state.context
@@ -291,43 +303,52 @@ class ClientRoutes:
                 else row[8]
             )
             binding_hash = "sha256:" + row[3]
-            return {
-                "schema_version": "1.1",
-                "approval_id": approval_id,
-                "operation_id": row[0],
-                "task_id": row[5],
-                "workspace_id": row[6],
-                "status": row[1],
-                "version": row[2] + 1,
-                "binding_hash": binding_hash,
-                "preview_hash": binding_hash,
-                "expires_at_ms": row[4],
-                "tool_name": row[7],
-                "effect": manifest["effect"],
-                "data_class": effective_data_class,
-                "destination_summary": self._safe(row[9]),
-                "resource_summary": row[6],
-                "args_preview": (
-                    "[REDACTED_SECRET]"
-                    if row[8] == "SECRET"
-                    else redacted_args.sanitized_text[:4096]
+            return cast(
+                dict[str, Any],
+                self._safe_preview(
+                    {
+                        "schema_version": "1.1",
+                        "approval_id": approval_id,
+                        "operation_id": row[0],
+                        "task_id": row[5],
+                        "workspace_id": row[6],
+                        "status": row[1],
+                        "version": row[2] + 1,
+                        "binding_hash": binding_hash,
+                        "preview_hash": binding_hash,
+                        "expires_at_ms": row[4],
+                        "tool_name": row[7],
+                        "effect": manifest["effect"],
+                        "data_class": effective_data_class,
+                        "destination_summary": self._safe(row[9]),
+                        "resource_summary": row[6],
+                        "args_preview": (
+                            "[REDACTED_SECRET]"
+                            if row[8] == "SECRET"
+                            else redacted_args.sanitized_text[:4096]
+                        ),
+                        "truncated": len(row[10]) > 4096 or any_diff_truncated,
+                        "target_path": target_path,
+                        "old_sha256": old_sha,
+                        "new_sha256": new_sha,
+                        "diff_lines": diff_lines,
+                        "files": files_list,
+                        "exec_preview": raw_args
+                        if row[8] != "SECRET"
+                        and row[7] == "exec.run"
+                        and isinstance(raw_args, dict)
+                        else None,
+                        "browser_act_preview": raw_args
+                        if row[8] != "SECRET"
+                        and row[7] == "browser.act"
+                        and isinstance(raw_args, dict)
+                        else None,
+                        "precondition_drift": any_drift,
+                        "approvable": approvable,
+                        "unapprovable_reason": unapprovable_reason,
+                    }
                 ),
-                "truncated": len(row[10]) > 4096 or any_diff_truncated,
-                "target_path": target_path,
-                "old_sha256": old_sha,
-                "new_sha256": new_sha,
-                "diff_lines": diff_lines,
-                "files": files_list,
-                "exec_preview": raw_args
-                if row[7] == "exec.run" and isinstance(raw_args, dict)
-                else None,
-                "browser_act_preview": raw_args
-                if row[7] == "browser.act" and isinstance(raw_args, dict)
-                else None,
-                "precondition_drift": any_drift,
-                "approvable": approvable,
-                "unapprovable_reason": unapprovable_reason,
-            }
+            )
 
         return self.state.writer.read(query)
 

@@ -1,0 +1,58 @@
+{
+  "source_base_sha": "16aac6d449a8abceef7d2f9ea42467e91bcbe024",
+  "dirty_worktree": true,
+  "candidate_id": null,
+  "scope": "B1/B2 local development only; no B3/BR or release qualification",
+  "checks": [
+    {
+      "name": "bootstrap-native",
+      "command": [
+        ".venv/bin/python",
+        "-m",
+        "pytest",
+        "-q",
+        "tests/integration/cli/test_trusted_bootstrap.py",
+        "tests/integration/cli/test_client_daemon.py",
+        "tests/integration/cli/test_cli_workflow.py",
+        "tests/integration/storage/test_scheduler.py",
+        "tests/unit/test_user_daemon_installer.py",
+        "tests/integration/platform/macos/test_macos_native_gate.py",
+        "tests/security/local_api",
+        "tests/contracts/local_api/test_local_api_contracts.py",
+        "--tb=short"
+      ],
+      "started_at": "2026-11-06T08:41:02.685341+00:00",
+      "ended_at": "2026-11-06T08:41:12.538906+00:00",
+      "exit_code": 0,
+      "log": "evidence/ga/local-20261106/b1-b2/supplemental/bootstrap-native.log",
+      "log_sha256": "cfe64153591c864f6288c927051f414bacb96183e91fba0b9cca9e65acd1d865"
+    },
+    {
+      "name": "status",
+      "command": [
+        ".venv/bin/python",
+        "scripts/generate_public_status.py",
+        "--check"
+      ],
+      "started_at": "2026-11-06T08:41:12.539049+00:00",
+      "ended_at": "2026-11-06T08:41:12.564646+00:00",
+      "exit_code": 0,
+      "log": "evidence/ga/local-20261106/b1-b2/supplemental/status.log",
+      "log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "node",
+      "command": [
+        "node",
+        "--test",
+        "apps/desktop/tests/projection.test.mjs",
+        "apps/website/tests/website.test.mjs"
+      ],
+      "started_at": "2026-11-06T08:41:12.564740+00:00",
+      "ended_at": "2026-11-06T08:41:12.634340+00:00",
+      "exit_code": 0,
+      "log": "evidence/ga/local-20261106/b1-b2/supplemental/node.log",
+      "log_sha256": "feef14c931862dc2edfbb2f44bd5820c36373cfe82c2a35e4078391ee81437e0"
+    }
+  ]
+}

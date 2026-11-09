@@ -28,6 +28,7 @@ from openbot.application.state_machine import (
 )
 from openbot.artifacts.store import ArtifactStore
 from openbot.contracts import SchemaRegistry, canonicalize, strict_json
+from openbot.domain.clock import ClockSnapshot, grant_valid
 from openbot.domain.providers import (
     Block,
     ModelRequest,
@@ -946,7 +947,10 @@ class AgentRuntime:
 
     def _call_scope(self, task_id: str, call: ToolCall) -> str:
         """Idempotency keys are scoped to one run; a task may legally be run again later."""
-        return str(self.state.run(task_id)["run_id"]) + ":" + call.call_id + task_id
+        run = self.state.run(task_id)
+        scope = str(run["run_id"]) + ":" + call.call_id + task_id
+        generation = int(run.get("proposal_generation", 0))
+        return scope + (f":approval-renewal:{generation}" if generation else "")
 
     def _check_workspace_tool(self, task_id: str, tool_name: str) -> None:
         """Pinned run settings AND current settings: either side narrowing wins (ADR-0014).
@@ -1234,7 +1238,13 @@ class AgentRuntime:
         )
         try:
             if call.tool_name == "workspace.list":
-                entries = self._ws_read.list_entries(str(args.get("subpath", ".")))
+                entries = self._ws_read.list_entries(
+                    str(args.get("subpath", ".")),
+                    allow_path=lambda path: self._evaluate_workspace_policy(
+                        task_id, call.tool_name, "READ", "SAFE_READ", path
+                    ).decision
+                    == "ALLOW",
+                )
                 out_text = canonicalize(
                     [
                         {"path": e.relative_path, "size": e.size_bytes, "sha256": e.sha256}
@@ -1256,7 +1266,12 @@ class AgentRuntime:
                 ).decode()
             elif call.tool_name == "workspace.search":
                 s_res = self._ws_read.search(
-                    str(args["pattern"]), subpath=str(args.get("subpath", "."))
+                    str(args["pattern"]),
+                    subpath=str(args.get("subpath", ".")),
+                    allow_path=lambda path: self._evaluate_workspace_policy(
+                        task_id, call.tool_name, "READ", "SAFE_READ", path
+                    ).decision
+                    == "ALLOW",
                 )
                 out_text = canonicalize(
                     {
@@ -3464,8 +3479,12 @@ class AgentRuntime:
             return True
 
     def expire_pending_approvals(self, *, now_ms: int | None = None) -> list[str]:
-        """Expire overdue PENDING approvals and pause their tasks with APPROVAL_EXPIRED."""
-        effective_now = clock_now().utc_ms if now_ms is None else int(now_ms)
+        """Retire PENDING grants whose deadline or trusted process time authority was lost."""
+        current_clock = clock_now()
+        effective_now = current_clock.utc_ms if now_ms is None else int(now_ms)
+        effective_clock = ClockSnapshot(
+            effective_now, current_clock.monotonic_ms, current_clock.boot_id
+        )
         ctx = self.state.context
         req_id = "agent-expire-approvals:" + secrets.token_hex(12)
         fingerprint = hashlib.sha256(
@@ -3479,16 +3498,37 @@ class AgentRuntime:
         def apply(db: sqlite3.Connection) -> bytes:
             rows = db.execute(
                 "SELECT a.approval_id,a.operation_id,a.version,o.task_id,"
-                "t.state,t.version,t.checkpoint_json "
+                "t.state,t.version,t.checkpoint_json,a.actor_scope_json,a.expires_at "
                 "FROM approvals a JOIN operations o ON o.operation_id=a.operation_id "
                 "JOIN tasks t ON t.task_id=o.task_id "
                 "WHERE a.status='PENDING' AND a.allowed_actor_id=? "
-                "AND t.session_id=? AND a.expires_at<=?",
-                (ctx.principal_id, ctx.session_id, effective_now),
+                "AND t.session_id=?",
+                (ctx.principal_id, ctx.session_id),
             ).fetchall()
             expired_ids: list[str] = []
             expired_tasks: list[str] = []
-            for apr_id, op_id, apr_ver, t_id, t_state, t_ver, cp_raw in rows:
+            for apr_id, op_id, apr_ver, t_id, t_state, t_ver, cp_raw, scope_raw, expires in rows:
+                scope = strict_json(scope_raw)
+                valid_authority = False
+                if all(
+                    k in scope
+                    for k in ("issued_utc_ms", "issued_monotonic_ms", "authority_instance")
+                ):
+                    issued = ClockSnapshot(
+                        int(scope["issued_utc_ms"]),
+                        int(scope["issued_monotonic_ms"]),
+                        str(scope["authority_instance"]),
+                    )
+                    valid_authority = grant_valid(
+                        issued, effective_clock, int(expires) - issued.utc_ms
+                    )
+                if int(expires) > effective_now and valid_authority:
+                    continue
+                reason = (
+                    "APPROVAL_EXPIRED"
+                    if int(expires) <= effective_now
+                    else "APPROVAL_AUTHORITY_LOST"
+                )
                 db.execute(
                     "UPDATE approvals SET status='EXPIRED',version=version+1 "
                     "WHERE approval_id=? AND version=? AND status='PENDING'",
@@ -3501,7 +3541,7 @@ class AgentRuntime:
                     (effective_now, effective_now, op_id),
                 )
                 cp = dict(strict_json(cp_raw))
-                cp["paused_reason"] = "APPROVAL_EXPIRED"
+                cp["paused_reason"] = reason
                 next_state = "PAUSED" if t_state == "WAITING_APPROVAL" else str(t_state)
                 db.execute(
                     "UPDATE tasks SET state=?,checkpoint_json=?,version=version+1,updated_at=? "
@@ -3516,7 +3556,7 @@ class AgentRuntime:
                     "operation_state": "EXPIRED",
                     "approval_id": str(apr_id),
                     "approval_status": "EXPIRED",
-                    "paused_reason": "APPROVAL_EXPIRED",
+                    "paused_reason": reason,
                 }
                 emit_state(
                     db,
@@ -3683,14 +3723,29 @@ class AgentRuntime:
                 if isinstance(step_cp, dict) and t_cancel == 0:
                     p_call = step_cp.get("pending_call")
                     if isinstance(p_call, dict) and p_call.get("call_id"):
-                        # Check if the operation for pending_call already SUCCEEDED before crash
+                        # The durable propose receipt binds this exact run and call to an operation.
+                        # A previous successful tool in the same task is not evidence for this call.
+                        propose_request_id = (
+                            "agent-propose:"
+                            + str(run["run_id"])
+                            + ":"
+                            + str(p_call["call_id"])
+                            + t_id
+                        )
+                        generation = int(run.get("proposal_generation", 0))
+                        if generation:
+                            propose_request_id += f":approval-renewal:{generation}"
                         succ_row = db.execute(
                             "SELECT o.operation_id,r.object_id FROM operations o "
                             "JOIN artifact_refs r ON r.operation_id=o.operation_id "
+                            "JOIN events e ON json_extract(e.payload_json,'$.receipt.operation_id')"
+                            "=o.operation_id "
                             "WHERE o.task_id=? AND o.state='SUCCEEDED' "
+                            "AND o.tool_id=? "
+                            "AND json_extract(e.payload_json,'$.request_id')=? "
                             "AND r.scope_kind='OPERATION' "
                             "ORDER BY o.ordinal DESC LIMIT 1",
-                            (t_id,),
+                            (t_id, str(p_call["tool_name"]), propose_request_id),
                         ).fetchone()
                         hist_items = list(step_cp.get("history", []))
                         already_in_hist = any(
@@ -3832,12 +3887,26 @@ class AgentRuntime:
                     ).fetchone()[0]
                 )
             )
+            renew_approval = cp.get("paused_reason") in {
+                "APPROVAL_EXPIRED",
+                "APPROVAL_AUTHORITY_LOST",
+            }
             cp.pop("paused_reason", None)
             run = dict(cp.get("agent_run") or cp.get("last_agent_run") or {})
             if not run or "run_id" not in run:
                 raise PermissionError("RUN_NOT_STARTED")
             run.pop("status", None)
             run.pop("finished_at_ms", None)
+            if renew_approval:
+                suspended = dict(run.pop("suspended", None) or {})
+                run["proposal_generation"] = int(run.get("proposal_generation", 0)) + 1
+                run["step_checkpoint"] = {
+                    "step": int(suspended.get("step", 0)),
+                    "history": list(suspended.get("history", [])),
+                    "pending_call": None,
+                    "remaining_calls": [],
+                    "bundles": [],
+                }
             step_cp = dict(run.get("step_checkpoint") or {})
             prior_tool_calls = sum(
                 1

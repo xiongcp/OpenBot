@@ -1,0 +1,147 @@
+{
+  "run_id": "ga-a0-a4-review-fixed",
+  "status": "COMPLETE",
+  "phase": "M0",
+  "source_sha": "16aac6d449a8abceef7d2f9ea42467e91bcbe024",
+  "tree_sha": "c5a6ee872e437028d6749c3fa9523267b429af16",
+  "lockfile_sha256": "6b4d85e39634901f4bdfb8ae0b8e4f76cea115e41592101027d20e6de67e0ddb",
+  "started_at": "2026-11-06T08:11:25Z",
+  "ended_at": "2026-11-06T08:11:58Z",
+  "platform": [
+    "Darwin",
+    "arm64"
+  ],
+  "python": "3.12.12 (main, Jan 14 2026, 23:36:32) [Clang 21.1.4 ]",
+  "checks": [
+    {
+      "name": "unit-contract-protocol",
+      "command": [
+        "/Users/Zhuanz/Documents/OpenBot/.venv/bin/python",
+        "-m",
+        "pytest",
+        "-q"
+      ],
+      "started_at": "2026-11-06T08:11:25Z",
+      "ended_at": "2026-11-06T08:11:57Z",
+      "timeout_seconds": 180.0,
+      "timed_out": false,
+      "exit_code": 1,
+      "status": "FAIL",
+      "log": "evidence/ga/local-20261106/checks/ga-a0-a4-review-fixed/unit-contract-protocol.log",
+      "log_sha256": "bbbe9f671f0869ea8729ee29d3f889bc9e794071d48c0e297d898a73356e8c59"
+    },
+    {
+      "name": "lint",
+      "command": [
+        "/Users/Zhuanz/Documents/OpenBot/.venv/bin/python",
+        "-m",
+        "ruff",
+        "check"
+      ],
+      "started_at": "2026-11-06T08:11:57Z",
+      "ended_at": "2026-11-06T08:11:57Z",
+      "timeout_seconds": 180.0,
+      "timed_out": false,
+      "exit_code": 0,
+      "status": "PASS",
+      "log": "evidence/ga/local-20261106/checks/ga-a0-a4-review-fixed/lint.log",
+      "log_sha256": "82b3e6a6c090a57601d22943bd23fca9218d1031dbe5a7b754092f9a156b4f18"
+    },
+    {
+      "name": "format",
+      "command": [
+        "/Users/Zhuanz/Documents/OpenBot/.venv/bin/python",
+        "-m",
+        "ruff",
+        "format",
+        "--check"
+      ],
+      "started_at": "2026-11-06T08:11:57Z",
+      "ended_at": "2026-11-06T08:11:57Z",
+      "timeout_seconds": 180.0,
+      "timed_out": false,
+      "exit_code": 0,
+      "status": "PASS",
+      "log": "evidence/ga/local-20261106/checks/ga-a0-a4-review-fixed/format.log",
+      "log_sha256": "22728b34ab6ca369e20e152bfcadbfb2cab8ee18e689e24b26a7823fc7c5b1ee"
+    },
+    {
+      "name": "types",
+      "command": [
+        "/Users/Zhuanz/Documents/OpenBot/.venv/bin/python",
+        "-m",
+        "mypy"
+      ],
+      "started_at": "2026-11-06T08:11:57Z",
+      "ended_at": "2026-11-06T08:11:57Z",
+      "timeout_seconds": 180.0,
+      "timed_out": false,
+      "exit_code": 0,
+      "status": "PASS",
+      "log": "evidence/ga/local-20261106/checks/ga-a0-a4-review-fixed/types.log",
+      "log_sha256": "f081b5d00f508ce0fca3bf4f2b38166282393aa51b2cc3a0206704b214d41cea"
+    },
+    {
+      "name": "components",
+      "command": [
+        "/Users/Zhuanz/Documents/OpenBot/.venv/bin/python",
+        "scripts/check_components.py",
+        "M0"
+      ],
+      "started_at": "2026-11-06T08:11:57Z",
+      "ended_at": "2026-11-06T08:11:57Z",
+      "timeout_seconds": 180.0,
+      "timed_out": false,
+      "exit_code": 0,
+      "status": "PASS",
+      "log": "evidence/ga/local-20261106/checks/ga-a0-a4-review-fixed/components.log",
+      "log_sha256": "dc78d5a2461504ddb4c233d0a55641a1c57f0e3d3e6c4e372b51b700da5c7b3d"
+    },
+    {
+      "name": "design",
+      "command": [
+        "/Users/Zhuanz/Documents/OpenBot/.venv/bin/python",
+        "validation/verify_design.py"
+      ],
+      "started_at": "2026-11-06T08:11:57Z",
+      "ended_at": "2026-11-06T08:11:58Z",
+      "timeout_seconds": 180.0,
+      "timed_out": false,
+      "exit_code": 0,
+      "status": "PASS",
+      "log": "evidence/ga/local-20261106/checks/ga-a0-a4-review-fixed/design.log",
+      "log_sha256": "9e14dd192f123a919a5494adb5eae86d99ed240c40d2d48b6431965d52b4349f"
+    },
+    {
+      "name": "design-components",
+      "command": [
+        "/Users/Zhuanz/Documents/OpenBot/.venv/bin/python",
+        "validation/verify_components.py"
+      ],
+      "started_at": "2026-11-06T08:11:58Z",
+      "ended_at": "2026-11-06T08:11:58Z",
+      "timeout_seconds": 180.0,
+      "timed_out": false,
+      "exit_code": 0,
+      "status": "PASS",
+      "log": "evidence/ga/local-20261106/checks/ga-a0-a4-review-fixed/design-components.log",
+      "log_sha256": "b1bef3be7259bfeb411b509ad98527acf837461cfd1b2e0e80008c56d01dfa18"
+    },
+    {
+      "name": "database-design",
+      "command": [
+        "/Users/Zhuanz/Documents/OpenBot/.venv/bin/python",
+        "validation/verify_database.py"
+      ],
+      "started_at": "2026-11-06T08:11:58Z",
+      "ended_at": "2026-11-06T08:11:58Z",
+      "timeout_seconds": 180.0,
+      "timed_out": false,
+      "exit_code": 0,
+      "status": "PASS",
+      "log": "evidence/ga/local-20261106/checks/ga-a0-a4-review-fixed/database-design.log",
+      "log_sha256": "c4f479b4b5ab1f10a1000edacb8dec8bc24875dd798842e097ff1dd1ecc3f0a0"
+    }
+  ],
+  "passed": false
+}

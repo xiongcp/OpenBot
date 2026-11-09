@@ -107,5 +107,11 @@
     "OB-086": "P2",
     "OB-087": "P2",
     "OB-088": "P2"
+  },
+  "runtime_protocol_additions": {
+    "contracts/openapi.yaml": {
+      "sha256": "8e3f8bcaaaece920423f2d490ac3bae3700c743f73ef4737df72bfcfb205adf0",
+      "decision": "ADR-0024: health NOT_READY"
+    }
   }
 }

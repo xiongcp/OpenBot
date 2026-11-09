@@ -1,10 +1,12 @@
 """OS process-tree supervision port, PID reuse protection, and quarantine gating."""
 
+import ctypes
 import json
 import os
 import signal
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -165,11 +167,50 @@ def _pid_alive(pid: int) -> bool:
         return True
 
 
+def process_birth_token(pid: int) -> str:
+    """Read the kernel birth time, never a caller assertion (PID reuse protection)."""
+    if pid <= 0:
+        raise PermissionError("PROCESS_IDENTITY_UNAVAILABLE")
+    if sys.platform == "darwin":
+        # macOS SDK sys/proc_info.h: PROC_PIDTBSDINFO, struct proc_bsdinfo.
+        class BsdInfo(ctypes.Structure):
+            _fields_ = [
+                ("prefix", ctypes.c_uint32 * 12),
+                ("names", ctypes.c_char * 48),
+                ("suffix", ctypes.c_uint32 * 6),
+                ("seconds", ctypes.c_uint64),
+                ("microseconds", ctypes.c_uint64),
+            ]
+
+        info = BsdInfo()
+        libproc = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+        if libproc.proc_pidinfo(
+            pid, 3, 0, ctypes.byref(info), ctypes.sizeof(info)
+        ) != ctypes.sizeof(info):
+            raise PermissionError("PROCESS_IDENTITY_UNAVAILABLE")
+        return f"darwin:{pid}:{info.seconds}:{info.microseconds}"
+    if sys.platform.startswith("linux"):
+        raw = Path(f"/proc/{pid}/stat").read_text()
+        start = raw[raw.rfind(")") + 2 :].split()[19]
+        return f"linux:{pid}:{start}"
+    raise PermissionError("PROCESS_IDENTITY_UNAVAILABLE")
+
+
 class ProcessSupervisorService:
     """Supervise worker process groups and containers without mistaking UI exit for daemon stop."""
 
-    def __init__(self, *, runtime_epoch: str, state_path: Path | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        runtime_epoch: str,
+        state_path: Path | None = None,
+        container_recovery: Callable[[], tuple[str, ...]] | None = None,
+    ) -> None:
         self._epoch = runtime_epoch
+        self._container_recovery = container_recovery
+        self._inventory_complete = False
+        self._spawn_intents: dict[str, dict[str, str]] = {}
+        self._birth_tokens: dict[str, dict[str, str]] = {}
         self._state_path = state_path
         self._daemon_running = True
         self._supervisor_reachable = True
@@ -180,10 +221,14 @@ class ProcessSupervisorService:
 
     def _load_state(self) -> None:
         if self._state_path is None or not self._state_path.is_file():
+            self._inventory_complete = False
             return
         fd = open_private_file(self._state_path, os.O_RDONLY)
         with os.fdopen(fd, "r", encoding="utf-8") as f:
             doc = dict(json.load(f))
+        self._inventory_complete = doc.get("inventory_version") == 1
+        self._spawn_intents = dict(doc.get("spawn_intents", {}))
+        self._birth_tokens = dict(doc.get("birth_tokens", {}))
         self._supervisor_reachable = bool(doc.get("supervisor_reachable", True))
         self._unreclaimable_containers = {str(x) for x in doc.get("unreclaimable_containers", [])}
         self._simulated_residual_workers = {
@@ -210,6 +255,9 @@ class ProcessSupervisorService:
         if self._state_path is None:
             return
         doc: dict[str, Any] = {
+            "inventory_version": 1 if self._inventory_complete else 0,
+            "spawn_intents": self._spawn_intents,
+            "birth_tokens": self._birth_tokens,
             "supervisor_reachable": self._supervisor_reachable,
             "unreclaimable_containers": sorted(self._unreclaimable_containers),
             "simulated_residual_workers": {
@@ -233,6 +281,32 @@ class ProcessSupervisorService:
         tmp = self._state_path.with_suffix(".tmp")
         write_private_file(tmp, (json.dumps(doc, sort_keys=True) + "\n").encode("utf-8"))
         os.replace(tmp, self._state_path)
+        parent_fd = os.open(self._state_path.parent, os.O_RDONLY)
+        try:
+            os.fsync(parent_fd)
+        finally:
+            os.close(parent_fd)
+
+    def initialize_fresh_domain(self) -> None:
+        """Only the trusted bootstrap path for a newly created profile may call this."""
+        if self._state_path is None or self._state_path.exists() or self._workers:
+            raise PermissionError("DOMAIN_INITIALIZATION_REQUIRES_NEW_PROFILE")
+        self._inventory_complete = True
+        self._persist_state()
+
+    def record_spawn_intent(self, *, worker_id: str, operation_id: str, attempt_id: str) -> None:
+        if (
+            self._state_path is None
+            or not self._inventory_complete
+            or worker_id in self._spawn_intents
+        ):
+            raise PermissionError("DURABLE_WORKER_INTENT_REQUIRED")
+        self._spawn_intents[worker_id] = {
+            "runtime_epoch": self._epoch,
+            "operation_id": operation_id,
+            "attempt_id": attempt_id,
+        }
+        self._persist_state()
 
     def set_supervisor_reachable(self, reachable: bool) -> None:
         self._supervisor_reachable = reachable
@@ -276,14 +350,18 @@ class ProcessSupervisorService:
         bad_containers: list[str] = []
         for wid, ident in list(self._workers.items()):
             sim_res = self._simulated_residual_workers.get(wid, ())
-            c_ok = wid not in self._unreclaimable_containers
-            rep = self.reclaim_worker(
-                wid,
-                current_start_token=ident.process_start_token,
-                grace_ms=grace_ms,
-                simulated_residual_pids=sim_res,
-                container_reclaimed=c_ok,
-            )
+            c_ok = False
+            try:
+                rep = self.reclaim_worker(
+                    wid,
+                    current_start_token=ident.process_start_token,
+                    grace_ms=grace_ms,
+                    simulated_residual_pids=sim_res,
+                    container_reclaimed=c_ok,
+                )
+            except (PermissionError, OSError):
+                residuals.append(ident.pid)
+                continue
             for pid in rep.residual_pids:
                 if pid not in residuals:
                     residuals.append(pid)
@@ -291,7 +369,20 @@ class ProcessSupervisorService:
                 bad_containers.append(ident.container_id)
             elif not rep.container_reclaimed:
                 bad_containers.append(f"container:{wid}")
-        isolated = len(residuals) == 0 and len(bad_containers) == 0
+        containers_verified = True
+        if self._container_recovery is not None:
+            try:
+                self._container_recovery()
+            except (PermissionError, OSError, ValueError):
+                containers_verified = False
+        isolated = (
+            self._inventory_complete
+            and not self._spawn_intents
+            and not self._workers
+            and len(residuals) == 0
+            and len(bad_containers) == 0
+            and containers_verified
+        )
         self._persist_state()
         return EpochIsolationProof(
             supervisor_ref=supervisor_ref,
@@ -340,7 +431,20 @@ class ProcessSupervisorService:
             known_descendant_pids=known_descendant_pids,
             container_id=container_id,
         )
+        birth_tokens = {}
+        for owned_pid in (pid, *known_descendant_pids):
+            if _pid_alive(owned_pid):
+                birth_tokens[str(owned_pid)] = process_birth_token(owned_pid)
+        intent = self._spawn_intents.get(worker_id)
+        if self._inventory_complete and worker_id not in self._workers and intent is None:
+            raise PermissionError("WORKER_PRESPAWN_INTENT_REQUIRED")
+        if intent is not None and (
+            intent["operation_id"] != operation_id or intent["attempt_id"] != attempt_id
+        ):
+            raise PermissionError("WORKER_INTENT_OWNERSHIP_MISMATCH")
+        self._birth_tokens[worker_id] = birth_tokens
         self._workers[worker_id] = ident
+        self._spawn_intents.pop(worker_id, None)
         self._persist_state()
         return ident
 
@@ -369,6 +473,14 @@ class ProcessSupervisorService:
             raise PermissionError(
                 f"PID reuse detected for worker {worker_id} (pid={ident.pid}); refusing to kill"
             )
+
+        for owned_pid in (ident.pid, *ident.known_descendant_pids):
+            if _pid_alive(owned_pid):
+                expected = self._birth_tokens.get(worker_id, {}).get(str(owned_pid))
+                if expected is None or process_birth_token(owned_pid) != expected:
+                    raise PermissionError("PROCESS_BIRTH_IDENTITY_MISMATCH")
+        if _pid_alive(ident.pid) and (ident.pgid <= 1 or os.getpgid(ident.pid) != ident.pgid):
+            raise PermissionError("PROCESS_GROUP_OWNERSHIP_MISMATCH")
 
         graceful_sent = False
         forced_sent = False
@@ -425,11 +537,21 @@ class ProcessSupervisorService:
         for check_pid in (ident.pid, *ident.known_descendant_pids):
             if _pid_alive(check_pid) and check_pid not in live_residuals:
                 live_residuals.append(check_pid)
+        if sys.platform != "win32" and ident.pgid > 1:
+            try:
+                os.killpg(ident.pgid, 0)
+            except ProcessLookupError:
+                pass
+            else:
+                if ident.pgid not in live_residuals:
+                    live_residuals.append(ident.pgid)
 
-        c_ok = container_reclaimed if ident.container_id is not None else True
+        # A caller boolean (including the historical simulation argument) is not evidence.
+        c_ok = ident.container_id is None
         isolated = len(live_residuals) == 0 and c_ok
         if isolated:
             self._workers.pop(worker_id, None)
+            self._birth_tokens.pop(worker_id, None)
         self._persist_state()
 
         return WorkerReclaimReport(

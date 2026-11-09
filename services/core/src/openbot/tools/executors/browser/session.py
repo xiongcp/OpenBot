@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import http.client
 import json
 import os
 import platform
@@ -264,7 +265,7 @@ class DualModeCdpBrowserWorkSession:
             )
             return
 
-        req_kind = "navigation" if resource_type == "document" else f"cdp_{resource_type}"
+        req_kind = f"cdp_{resource_type}"
         try:
             self._proxy.enforcer.check_request(
                 request_kind=req_kind,
@@ -280,6 +281,28 @@ class DualModeCdpBrowserWorkSession:
             )
             return
 
+        if urlsplit(url).scheme == "https":
+            try:
+                if req_obj.get("hasPostData") and "postData" not in req_obj:
+                    raise PermissionError("BROWSER_REQUEST_BODY_UNAVAILABLE")
+                body = req_obj.get("postData")
+                response = self._proxy.forward_https_request(
+                    url=url,
+                    method=method,
+                    headers={str(k): str(v) for k, v in dict(req_obj.get("headers") or {}).items()},
+                    body=None if body is None else str(body).encode("utf-8"),
+                )
+            except (PermissionError, OSError, ValueError, http.client.HTTPException):
+                self._send_cdp(
+                    "Fetch.failRequest",
+                    {"requestId": req_id, "errorReason": "BlockedByClient"},
+                    session_id=sid,
+                )
+                return
+            self._send_cdp(
+                "Fetch.fulfillRequest", {"requestId": req_id, **response}, session_id=sid
+            )
+            return
         self._send_cdp(
             "Fetch.continueRequest",
             {"requestId": req_id},
@@ -407,7 +430,6 @@ class DualModeCdpBrowserWorkSession:
             target_id = str(created["targetId"])
         if self._attached_target_id == target_id and self._attached_session_id is not None:
             sid = self._attached_session_id
-            self.cdp_call("Fetch.disable", {}, session_id=sid, timeout_seconds=timeout_seconds)
         else:
             attached = self.cdp_call(
                 "Target.attachToTarget",
@@ -418,6 +440,13 @@ class DualModeCdpBrowserWorkSession:
             self.cdp_call("Page.enable", {}, session_id=sid, timeout_seconds=timeout_seconds)
             self.cdp_call("Network.enable", {}, session_id=sid, timeout_seconds=timeout_seconds)
             self.cdp_call("Runtime.enable", {}, session_id=sid, timeout_seconds=timeout_seconds)
+        self.cdp_call("Network.setBypassServiceWorker", {"bypass": True}, session_id=sid)
+        self.cdp_call(
+            "Fetch.enable",
+            {"patterns": [{"urlPattern": "*", "requestStage": "Request"}]},
+            session_id=sid,
+            timeout_seconds=timeout_seconds,
+        )
         nav = self.cdp_call(
             "Page.navigate",
             {"url": url},
@@ -425,12 +454,6 @@ class DualModeCdpBrowserWorkSession:
             timeout_seconds=timeout_seconds,
         )
         self.pump_events(0.25)
-        self.cdp_call(
-            "Fetch.enable",
-            {"patterns": [{"urlPattern": "*"}]},
-            session_id=sid,
-            timeout_seconds=timeout_seconds,
-        )
         eval_res = self.cdp_call(
             "Runtime.evaluate",
             {
@@ -1067,6 +1090,10 @@ class BrowserProfileSessionManager:
             for passthrough_key in ("USER", "LOGNAME", "__CF_USER_TEXT_ENCODING"):
                 if passthrough_key in os.environ:
                     clean_env[passthrough_key] = os.environ[passthrough_key]
+            worker_id = f"brw_{browser_mode}_{secrets.token_hex(8)}"
+            supervisor.record_spawn_intent(
+                worker_id=worker_id, operation_id=operation_id, attempt_id=attempt_id
+            )
             stderr_log_path = lease.user_data_dir / ".openbot_stderr.log"
             with open(stderr_log_path, "wb") as stderr_file:
                 proc = subprocess.Popen(
@@ -1078,6 +1105,15 @@ class BrowserProfileSessionManager:
                     pass_fds=(3, 4, p2c_r, c2p_w),
                     preexec_fn=_preexec,
                 )
+            start_token = f"st_{worker_id}"
+            supervisor.register_worker(
+                worker_id=worker_id,
+                operation_id=operation_id,
+                attempt_id=attempt_id,
+                pid=proc.pid,
+                pgid=proc.pid,
+                process_start_token=start_token,
+            )
             os.close(p2c_r)
             p2c_r = -1
             os.close(c2p_w)
@@ -1123,8 +1159,6 @@ class BrowserProfileSessionManager:
 
             # Verify child process tree & absence of forbidden flags across all descendants
             descendants = _discover_descendant_pids(proc.pid, proc.pid)
-            worker_id = f"brw_{browser_mode}_{secrets.token_hex(8)}"
-            start_token = f"st_{proc.pid}_{int(time.time() * 1000)}"
             worker_ident = supervisor.register_worker(
                 worker_id=worker_id,
                 operation_id=operation_id,

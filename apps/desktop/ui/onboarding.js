@@ -18,7 +18,7 @@ export function validateKeychainSecretInput({ provider, secretRef, secretValue }
   if (!['openai', 'openai_compatible', 'anthropic', 'gemini', 'ollama', 'feishu'].includes(provider)) {
     throw Error('UNSUPPORTED_PROVIDER');
   }
-  const legacyPrefix = `keychain:provider:${provider}:`;
+  const legacyPrefix = provider === 'feishu' ? 'keychain:feishu:' : `keychain:provider:${provider}:`;
   const gaPrefix =
     provider === 'feishu' ? 'channel:feishu:' : `model:${provider === 'openai' ? 'openai_compatible' : provider}:`;
   if (

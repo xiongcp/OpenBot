@@ -20,6 +20,28 @@ def read(path): return json.loads((ROOT/path).read_text(encoding='utf-8'))
 def require(condition, message):
     if not condition: raise AssertionError(message)
 
+def verify_protocol_files(root, baseline):
+    for name, expected in baseline['preserved_files'].items():
+        legacy = expected['v1_1_sha256']
+        require(legacy == expected['v1_2_sha256'], 'Historical protocol baseline changed: '+name)
+        raw = (root/name).read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        if digest == legacy:
+            continue
+        addition = baseline.get('runtime_protocol_additions', {}).get(name, {})
+        require(name == 'contracts/openapi.yaml' and digest == addition.get('sha256'),
+                'Unexpected protocol/DDL change: '+name)
+        require(addition.get('decision') == 'ADR-0024: health NOT_READY',
+                'Missing protocol compatibility decision')
+        document = json.loads(raw)
+        statuses = document['paths']['/v1/health']['get']['responses']['200']['content'][
+            'application/json']['schema']['properties']['status']['enum']
+        require(statuses.count('NOT_READY') == 1, 'Missing documented health increment')
+        statuses.remove('NOT_READY')
+        restored = (json.dumps(document, ensure_ascii=False, indent=2)+'\n').encode('utf-8')
+        require(hashlib.sha256(restored).hexdigest() == legacy,
+                'Undocumented protocol change beyond health NOT_READY')
+
 def run():
     catalog=read('components/catalog.json')
     check_value(catalog,read('components/catalog.schema.json'),ROOT/'components/catalog.schema.json')
@@ -48,9 +70,7 @@ def run():
         require(t['reuse_type'] in modes,'Unknown reuse type '+t['id'])
         require(isinstance(t['reuse_notes'],list) and t['reuse_notes'],'Missing task reuse notes '+t['id'])
     baseline=read('validation/baseline_compatibility.json')
-    for name,expected in baseline['preserved_files'].items():
-        digest=hashlib.sha256((ROOT/name).read_bytes()).hexdigest()
-        require(digest==expected['v1_1_sha256']==expected['v1_2_sha256'],'Unexpected protocol/DDL change: '+name)
+    verify_protocol_files(ROOT, baseline)
     for tid,phase in baseline['legacy_task_milestones'].items():
         require(by_task[tid]['milestone']==phase,'Legacy task stage changed: '+tid)
     counts=dict(collections.Counter(t['milestone'] for t in tasks))

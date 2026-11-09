@@ -1,3 +1,23 @@
+# OpenBot GA 审查修复（2026-11-09）
+
+当前目标：执行 docs/reviews/ga-main-2026-11-09.md 的 R01–R16；用户已确认按报告修复，每项回归，先 P1 权限/脱敏/恢复，再生产接线。
+授权：仅本地修改、测试、文档；不提交、不推送、不合并、不发布、不改远端、不发送第三方消息。保留原有未跟踪副本。
+基线：main@49cbd7a；原审查报告保持历史事实，不将本地测试等同 GA 资格。
+
+1. [in_progress] 计划与独立工作区；按文件归属分派测试先行的小批任务。
+2. [pending] R01/R02/R03/R04/R05/R13：权限、脱敏、结果绑定、真实旧域回收和审批失效。
+3. [pending] R06/R07/R08/R09/R11/R12：生产工具/Provider/凭据/飞书接线与受控 HTTPS。
+4. [pending] R10/R14/R15/R16：IPC、正向夹具、合同基线、凭据前缀回归。
+5. [pending] 集成验证、独立审阅、diff/机密检查与 R01–R16 证据矩阵。
+
+约定：共享 agent_runtime.py / cli.py / client_state.py / contracts 由主审集成；agent 在独立 worktree 提供补丁，不提交。
+实现方案：沿用现有 Broker、审批和 UNKNOWN 语义，修复真实入口与安全边界；不通过放宽策略或布尔值声明资格。
+决策：审查报告的修复方向已获得明确执行授权，不重复要求用户批准相同方案；若技术选择影响产品范围，先记录并继续独立工作。
+验证：每项 RED→GREEN，相关回归，再全量；UNIT/SYNTHETIC/NATIVE/LIVE_EXTERNAL 分开记录。
+
+---
+## 以下为历史计划，当前阶段与授权以上方 2026-11-09 为准
+
 # OpenBot GA 本地实施（2026-11-06）
 
 当前目标：按 `/Users/Zhuanz/Documents/Codex/2026-11-06/referenced-chatgpt-conversation-this-is-an/outputs/OpenBot-GA` 新版任务卡推进；05 原文仅追溯。

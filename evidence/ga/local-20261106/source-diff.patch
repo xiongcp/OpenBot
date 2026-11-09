@@ -1,0 +1,1562 @@
+diff --git a/.github/workflows/pr.yml b/.github/workflows/pr.yml
+index a1125c6..8ae7caf 100644
+--- a/.github/workflows/pr.yml
++++ b/.github/workflows/pr.yml
+@@ -33,6 +33,14 @@ jobs:
+       - run: uv run --no-sync python validation/verify_design.py
+       - run: uv run --no-sync python validation/verify_components.py
+       - run: uv run --no-sync python validation/verify_database.py
++  website:
++    runs-on: ubuntu-24.04
++    steps:
++      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
++      - name: Website static contracts (missing test file fails)
++        run: node --test apps/website/tests/website.test.mjs
++      - name: Current capability status is generated from the audited inventory
++        run: python3 scripts/generate_public_status.py --check
+   sdk-runtime:
+     # The default group lacks the SDK, so the runtime path skips silently there (R-E04).
+     runs-on: macos-15
+diff --git a/AGENTS.md b/AGENTS.md
+index d7cf86b..67889c6 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -1,3 +1,14 @@
++# 当前 GA 覆盖说明（2026-11-06）
++
++以下原设计约定保留为历史架构基线；当前实施使用已审阅 GA 任务卡与 ADR-0011/0015，保留 OB/V1/A–L/BR 全部编号。旧 TODO/VERIFIED、组件状态和历史授权须核对代码与证据，不能直接继承为当前候选资格。
++
++GA 仅 macOS 15+ Apple Silicon；managed Chromium + Playwright（默认）与 system Chrome 双模式均为必需，使用专用 Profile；Python/venv/依赖在 .app 外由安装器管理。策略允许且范围内只读免人工审批，写/执行/浏览器潜在副作用逐操作审批，密钥经设置专用安全通道。AX、记忆、定时与其他平台留作 GA 后。安全不变量继续适用。
++
++当前事实以 docs/capability-audit.json、生成的 docs/project-status.json 和 docs/evidence/ga-2026-11-06.md 为准；文件存在不证明接线、隔离或真实资格。外部操作始终以当前用户授权为准；本轮仅本地实现/测试/文档，禁止提交、推送、合并、发布、改远端或发送第三方消息。
++
++---
++## 原设计约定（保留）
++
+ # OpenBot 仓库工作约定
+ 
+ 这是供Codex、Claude Code及其他编码助手显式读取的项目说明，不是允许任意外部操作的授权。若仓库已有更具体的用户指令，应先盘点并保持其约束；不覆盖既有文件来规避要求。
+diff --git a/CLAUDE.md b/CLAUDE.md
+index d7cf86b..67889c6 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -1,3 +1,14 @@
++# 当前 GA 覆盖说明（2026-11-06）
++
++以下原设计约定保留为历史架构基线；当前实施使用已审阅 GA 任务卡与 ADR-0011/0015，保留 OB/V1/A–L/BR 全部编号。旧 TODO/VERIFIED、组件状态和历史授权须核对代码与证据，不能直接继承为当前候选资格。
++
++GA 仅 macOS 15+ Apple Silicon；managed Chromium + Playwright（默认）与 system Chrome 双模式均为必需，使用专用 Profile；Python/venv/依赖在 .app 外由安装器管理。策略允许且范围内只读免人工审批，写/执行/浏览器潜在副作用逐操作审批，密钥经设置专用安全通道。AX、记忆、定时与其他平台留作 GA 后。安全不变量继续适用。
++
++当前事实以 docs/capability-audit.json、生成的 docs/project-status.json 和 docs/evidence/ga-2026-11-06.md 为准；文件存在不证明接线、隔离或真实资格。外部操作始终以当前用户授权为准；本轮仅本地实现/测试/文档，禁止提交、推送、合并、发布、改远端或发送第三方消息。
++
++---
++## 原设计约定（保留）
++
+ # OpenBot 仓库工作约定
+ 
+ 这是供Codex、Claude Code及其他编码助手显式读取的项目说明，不是允许任意外部操作的授权。若仓库已有更具体的用户指令，应先盘点并保持其约束；不覆盖既有文件来规避要求。
+diff --git a/README.en.md b/README.en.md
+index 4925df4..382b4d3 100644
+--- a/README.en.md
++++ b/README.en.md
+@@ -1,3 +1,14 @@
++# Current GA implementation status (2026-11-06)
++
++GA targets macOS 15+ Apple Silicon. Both managed Chromium + Playwright (default) and system Chrome require dedicated OpenBot profiles, without personal Chrome login data. The installer manages Python, venv and dependencies outside .app; normal users need no development environment. Policy-authorized reads within scope need no human approval; writes, execution and consequential browser actions require approval per operation. Secrets use a dedicated settings channel.
++
++Workspace/model/Broker/demo MCP paths and basic Tauri views are partially wired. Durable recovery, settings-to-Keychain, real browser isolation in both modes, Feishu round trips and signed installation still need qualification. Current status is **NOT_QUALIFIED**. See [generated capability status](docs/project-status.md), [entry-point audit](docs/capability-audit.json) and [local GA evidence](docs/evidence/ga-2026-11-06.md). Code presence, synthetic tests and native release qualification are separate facts.
++
++All OB/V1 identifiers and historical states remain unchanged. GA uses the A–L/BR task DAG. The design package and November 5 checkpoints below are historical references, not current GA acceptance. Native AX, memory, scheduling and other platforms are post-GA.
++
++---
++## Historical design and handoff (original text preserved)
++
+ # OpenBot engineering design and implementation handoff
+ 
+ [中文](README.md) | [English](README.en.md)
+diff --git a/README.md b/README.md
+index 4e529e2..40e2176 100644
+--- a/README.md
++++ b/README.md
+@@ -1,3 +1,14 @@
++# 当前 GA 实施状态（2026-11-06）
++
++目标为 macOS 15+ Apple Silicon。默认 managed Chromium + Playwright，并支持 system Chrome；均使用 OpenBot 专用 Profile，不读取个人 Chrome 登录数据。Python/venv/依赖由安装器在 .app 外管理，普通用户无需开发环境。策略允许且范围内的只读免人工审批；写/执行/浏览器潜在副作用逐操作审批；密钥由设置专用安全通道配置。
++
++当前有工作区/模型/Broker/MCP 演示与 Tauri 基础视图接线；完整持久恢复、设置密钥通道、真实浏览器双模式隔离、飞书闭环和签名安装仍待验收。当前状态 **NOT_QUALIFIED**，详见 [生成的能力状态](docs/project-status.md)、[接线审计](docs/capability-audit.json) 与 [GA 本地证据](docs/evidence/ga-2026-11-06.md)。模块、合成测试与原生发行资格分别记录。
++
++OB-001–096、V1-001–084 原编号与历史状态保留；GA 使用 A–L/BR 依赖卡。下方原设计包与 11-05 检查点描述保留为历史，不代表当前 GA 完成状态；AX、记忆、定时及其他平台为 GA 后范围。
++
++---
++## 历史设计与交接材料（保留原文）
++
+ # OpenBot 工程设计与开发交接包
+ 
+ [中文](README.md) | [English](README.en.md)
+diff --git a/apps/desktop/src-tauri/src/lib.rs b/apps/desktop/src-tauri/src/lib.rs
+index af1c0dc..73e5be4 100644
+--- a/apps/desktop/src-tauri/src/lib.rs
++++ b/apps/desktop/src-tauri/src/lib.rs
+@@ -159,7 +159,7 @@ async fn client_reconcile_operation(
+     valid_id(&operation_id, "op_")?;
+     if ![
+         "CONFIRMED_SUCCEEDED",
+-        "CONFIRMED_NOT_EXECUTED",
++        "CONFIRMED_FAILED_NO_EFFECT",
+         "KEEP_UNKNOWN",
+     ]
+     .contains(&outcome.as_str())
+@@ -189,8 +189,7 @@ async fn client_emergency_stop(control: State<'_, Control>) -> Result<Value> {
+         for item in arr {
+             let st = item["state"].as_str().unwrap_or("");
+             if ["RUNNING", "QUEUED", "WAITING_APPROVAL", "PAUSED"].contains(&st) {
+-                if let (Some(tid), Some(ver)) =
+-                    (item["task_id"].as_str(), item["version"].as_u64())
++                if let (Some(tid), Some(ver)) = (item["task_id"].as_str(), item["version"].as_u64())
+                 {
+                     if control
+                         .call(
+diff --git a/apps/desktop/tests/projection.test.mjs b/apps/desktop/tests/projection.test.mjs
+index 0278cb6..62d8f1d 100644
+--- a/apps/desktop/tests/projection.test.mjs
++++ b/apps/desktop/tests/projection.test.mjs
+@@ -95,8 +95,18 @@ test('hierarchical DAG layout and UNKNOWN reconciliation wizard enforce safety i
+   const valid = validateReconciliationSubmission({
+     operationId: 'op_1',
+     expectedVersion: 4,
+-    outcome: 'CONFIRMED_NOT_EXECUTED',
++    outcome: 'CONFIRMED_FAILED_NO_EFFECT',
+     evidenceContent: 'Verified target unchanged',
+   });
+-  assert.equal(valid.outcome, 'CONFIRMED_NOT_EXECUTED');
++  assert.equal(valid.outcome, 'CONFIRMED_FAILED_NO_EFFECT');
++});
++
++test('reconciliation rejects obsolete outcomes and requires evidence for confirmed results', () => {
++  for (const outcome of ['CONFIRMED_NOT_EXECUTED', 'SUCCEEDED', 'FAILED', 'unknown']) {
++    assert.throws(() => validateReconciliationSubmission({outcome, evidenceContent: 'receipt'}), /INVALID_RECONCILE_OUTCOME/);
++  }
++  for (const outcome of ['CONFIRMED_SUCCEEDED', 'CONFIRMED_FAILED_NO_EFFECT']) {
++    assert.throws(() => validateReconciliationSubmission({outcome}), /EVIDENCE_CONTENT_REQUIRED/);
++  }
++  assert.equal(validateReconciliationSubmission({outcome: 'KEEP_UNKNOWN'}).outcome, 'KEEP_UNKNOWN');
+ });
+diff --git a/apps/desktop/ui/reconcile_wizard.js b/apps/desktop/ui/reconcile_wizard.js
+index b1ce75f..ca60de3 100644
+--- a/apps/desktop/ui/reconcile_wizard.js
++++ b/apps/desktop/ui/reconcile_wizard.js
+@@ -16,7 +16,7 @@ export function validateReconciliationSubmission(payload) {
+   if ('host_path' in payload || 'revive_consumed_grant' in payload) {
+     throw Error('FORBIDDEN_RECONCILE_BYPASS_FIELD');
+   }
+-  if (!['CONFIRMED_SUCCEEDED', 'CONFIRMED_NOT_EXECUTED', 'KEEP_UNKNOWN'].includes(payload.outcome)) {
++  if (!['CONFIRMED_SUCCEEDED', 'CONFIRMED_FAILED_NO_EFFECT', 'KEEP_UNKNOWN'].includes(payload.outcome)) {
+     throw Error('INVALID_RECONCILE_OUTCOME');
+   }
+   if (payload.outcome !== 'KEEP_UNKNOWN') {
+diff --git a/apps/website/src/pages/en/index.html b/apps/website/src/pages/en/index.html
+index 0cf1a57..7402cbf 100644
+--- a/apps/website/src/pages/en/index.html
++++ b/apps/website/src/pages/en/index.html
+@@ -20,19 +20,19 @@
+   <main>
+     <section id="hero">
+       <h1>AI tasks with clear permissions and results you can check.</h1>
+-      <p>Local-first AI task assistant for macOS Apple Silicon (Darwin arm64) with explicit approvals, 4-layer Hybrid ACI, and verifiable outcomes.</p>
++      <p>Target: macOS 15+ Apple Silicon. This is a local development version with release status NOT_QUALIFIED; no installer has passed all GA gates.</p>
+     </section>
+-    <section id="scenarios" aria-label="Verified Scenarios">
+-      <h2>Capabilities (Synchronized with docs/project-status.json)</h2>
++    <section id="scenarios" aria-label="Implementation and qualification scope">
++      <h2>Implementation and pending qualification (see docs/project-status.json)</h2>
+       <ul>
+-        <li>L1 Workspace FileGuard, Split/Unified Diff Workbench, and Pinned MCP Containers</li>
+-        <li>L2 Managed Playwright ARIA Snapshots and Red-Border Target Highlight Previews</li>
+-        <li>L3/L4 macOS AXUIElement Observer, Keychain Blacklist, and 100ms Human-Input Takeover</li>
++        <li>Workspace, model, demo MCP and client paths are partially wired; durable approval, recovery and live service qualification remain pending.</li>
++        <li>GA requires managed Chromium + Playwright and system Chrome, dedicated profiles and proven isolation. Browser modules are not yet wired to the product entry point.</li>
++        <li>The installer manages Python Runtime, venv and dependencies outside .app. Native AX, memory and scheduling are post-GA.</li>
+       </ul>
+     </section>
+     <section id="security" aria-label="Security and Privacy">
+       <h2>Security, Privacy &amp; Vulnerability Disclosure</h2>
+-      <p>All external text is TAINTED_EXTERNAL; secrets stay in macOS Keychain or ephemeral daemon memory; licensed under Apache-2.0.</p>
++      <p>Policy-authorized reads within scope need no human approval. Writes, execution and consequential browser actions require approval per operation. Secrets use a dedicated settings channel; its full path still needs qualification. Licensed under Apache-2.0.</p>
+     </section>
+     <section id="download" aria-label="Download and Source Verification">
+       <h2>Verify from Source or Inspect Release Manifest</h2>
+diff --git a/apps/website/src/pages/zh/index.html b/apps/website/src/pages/zh/index.html
+index ddf0d2e..48b30a1 100644
+--- a/apps/website/src/pages/zh/index.html
++++ b/apps/website/src/pages/zh/index.html
+@@ -20,19 +20,19 @@
+   <main>
+     <section id="hero">
+       <h1>让 AI 任务有权限边界，也有可核对的结果。</h1>
+-      <p>面向 macOS Apple Silicon (Darwin arm64) 的本地优先 AI 任务助手：逐步审批、四层受限电脑控制、UNKNOWN 核对向导与零明文密钥暴露。</p>
++      <p>目标平台为 macOS 15+ Apple Silicon。当前为本地开发版本，发行状态 NOT_QUALIFIED；没有已通过全部 GA 门禁的安装包。</p>
+     </section>
+     <section id="scenarios" aria-label="七大受控场景">
+-      <h2>受控产品能力（同步自 docs/project-status.json）</h2>
++      <h2>实现与待验收范围（见 docs/project-status.json）</h2>
+       <ul>
+-        <li>L1 工作区读写、Diff 审批工作台与三款无网隔离 MCP 容器工具</li>
+-        <li>L2 受管 Playwright ARIA 语义快照与目标红框高亮预览</li>
+-        <li>L3/L4 macOS AXUIElement 窗口观察、钥匙串黑名单与 100ms 物理键鼠抢占暂停</li>
++        <li>工作区、模型、MCP 演示与客户端已有部分接线；完整持久审批、恢复和真实服务资格仍待验收。</li>
++        <li>GA 要求 managed Chromium + Playwright 和 system Chrome 双模式、专用 Profile 及真实隔离；当前浏览器尚未接通产品入口。</li>
++        <li>Python Runtime、venv 与依赖由安装器在 .app 外管理；AX、记忆、定时为 GA 后范围。</li>
+       </ul>
+     </section>
+     <section id="security" aria-label="安全与隐私">
+       <h2>安全、隐私与漏洞披露</h2>
+-      <p>所有外部内容均标记为 TAINTED_EXTERNAL；密钥仅驻留 macOS Keychain 或非回显内存；开源许可为 Apache-2.0。</p>
++      <p>策略允许且范围内的只读免人工审批；写入、执行和浏览器潜在副作用逐操作审批。密钥配置走设置专用安全通道，该完整链路仍待验收。开源许可为 Apache-2.0。</p>
+     </section>
+     <section id="download" aria-label="下载与验证">
+       <h2>从源码验证或检查发行清单</h2>
+diff --git a/contracts/client-control.md b/contracts/client-control.md
+index 826e368..a3823cd 100644
+--- a/contracts/client-control.md
++++ b/contracts/client-control.md
+@@ -16,3 +16,7 @@ Kinds: `RUN_STARTED`, `SKILL_LOADED`, `MODEL_REQUESTED`, `MODEL_RETURNED`, `TOOL
+ 
+ `RUN_CLOSED` 由 `finish_run` 与 checkpoint 退役在同一短事务写入：它携带最终 `status`（终态或 `INTERRUPTED`）与 `finished_at_ms`，并把 `agent_run` 从检查点移到 `last_agent_run`。运行槽位只属于仍然存活的 run；被中断、被拒或预算耗尽的运行结束后必须释放，否则画像内其他任务永远得不到 `ONE_ACTIVE_RUN_REQUIRED` 之外的机会。崩溃恢复不写该事件，遗留的 `agent_run` 仍阻止静默重启。
+ Only allowlisted scalar/string-list data, redacted before persistence; no generic raw payload passthrough.
++
++### UNKNOWN reconciliation / 未知结果核对（GA A2）
++
++`POST /v1/operations/{id}/reconcile` 使用 `reconciliation.schema.json`：`expected_version >= 1`；outcome 仅 `CONFIRMED_SUCCEEDED`、`CONFIRMED_FAILED_NO_EFFECT` 或 `KEEP_UNKNOWN`。确认结果需 1–10 个作用域内 AVAILABLE artifact；KEEP_UNKNOWN 可无新证据并保留 UNKNOWN/资源隔离。旧版本、无效枚举、跨 owner 证据及缺证据拒绝；CONSUMED 不变、无新派发。失败无效果并非自动重跑许可。CLI/Rust/UI 同批修复，旧 `CONFIRMED_NOT_EXECUTED` 不是公开 API 别名。真实桌面向导接线及原生往返另由 H2 验收，模块单测不证明接线。
+diff --git a/docs/00_scope.md b/docs/00_scope.md
+index 6315285..62aefdc 100644
+--- a/docs/00_scope.md
++++ b/docs/00_scope.md
+@@ -1,3 +1,10 @@
++# 当前 GA 范围覆盖（2026-11-06）
++
++本文下方为 v1.2 历史设计。当前 GA 由用户确认：macOS 15+ Apple Silicon；managed Chromium + Playwright 与 system Chrome 双模式、专用 Profile；Python/venv/依赖在 .app 外由安装器管理。范围内且 policy 允许的只读免人工审批；写/执行/浏览器潜在副作用逐操作审批；密钥经设置专用安全通道。原三平台 M3 与 OB/V1 编号保留，AX/记忆/定时为 GA 后。详见 ADR-0011 补充、ADR-0015 与 project-status.md；原设计或模块存在不构成 GA 资格。
++
++---
++## v1.2 历史范围（原文保留）
++
+ # OpenBot 产品范围与工程基线
+ 
+ 版本 1.2 · 2026 年 11 月 4 日 · 状态为建议实施基线
+diff --git a/docs/adr/0004-implementation-contracts.md b/docs/adr/0004-implementation-contracts.md
+index 923d2fe..95c3d1e 100644
+--- a/docs/adr/0004-implementation-contracts.md
++++ b/docs/adr/0004-implementation-contracts.md
+@@ -11,3 +11,9 @@ JCS 使用 Trail of Bits rfc8785；binding_hash 以外的既有提案字段全
+ M0 core 仅引入 rfc8785、Pydantic v2、jsonschema/referencing，dev 仅 pytest、ruff、mypy。M1 才引入必要 HTTP / SDK，M2 飞书及 M3 Browser/MCP 均不提前安装。准确版本与发行物摘要以 uv.lock 和资格记录为准；候选目录保持 NOT_RUN，除非对应全部资格通过。后续版本/配置/资产变化使相关资格失效。
+ 
+ 所有设计任务依赖 ID 保持不变。缺真实平台的验收任务保持 BLOCKED，可实现其不依赖缺失能力的本地部分，证据逐条区分实现完成和整项验收；不能沿未完成门禁授予生产能力。M0 测试模型与生产迁移/调度严格分开。数据库基线 checksum 固定，增加迁移须独立记录，不改旧基线以迎合实现。
++
++## 2026-11-06 GA A0/A2 兼容补充
++
++- 核对公共枚举以既有 `reconciliation.schema.json` 为准：`CONFIRMED_SUCCEEDED`、`CONFIRMED_FAILED_NO_EFFECT`、`KEEP_UNKNOWN`。后者允许无新证据；确认结果必须引用本 Operation/Task 的 AVAILABLE evidence。失败且无效果记 FAILED，不代表自动重试许可或审批复活。
++- CLI/Rust/UI 先前发出的 `CONFIRMED_NOT_EXECUTED` 从未被公共 reconcile Schema 接受。不新增服务端别名、不改历史事件或 DDL；客户端随修复升级，旧/未知枚举拒绝。内部 provider recovery probe 的同名值属于另一合同，保持不变。版本 CAS、owner/证据范围与 CONSUMED 保持原约束。
++- A0 doctor 新增探针状态 `NOT_APPLICABLE`：仅非 macOS 的 Keychain 探针不适用，汇总不将其视作故障；macOS 缺失 `/usr/bin/security` 仍 FAIL，其他 WARN/FAIL 不降级。文件存在只证明工具文件存在，不证明真实 Keychain 操作或 J2 整体验收。
+diff --git a/docs/adr/0011-v1-macos-first-scope.md b/docs/adr/0011-v1-macos-first-scope.md
+index 031280d..7413d60 100644
+--- a/docs/adr/0011-v1-macos-first-scope.md
++++ b/docs/adr/0011-v1-macos-first-scope.md
+@@ -14,3 +14,7 @@ OpenBot's original v1.2 engineering design (`OB-001`..`OB-096`) defines a three-
+ ## Consequences
+ - Every public capability claim in `README.md`, `docs/project-status.json`, and `apps/website` is bound to verified platform and provenance evidence (`SOURCE`, `SYNTHETIC`, `NATIVE`, `LIVE_EXTERNAL`).
+ - Passing `contracts` on Windows or Linux never generates a `supported` native product claim.
++
++## 2026-11-06 GA amendment / GA 补充
++
++用户确认 GA 仅 macOS 15+ Apple Silicon。Browser both（默认独立 managed Chromium + Playwright、兼容 system Chrome）为 GA 必需，两模式均用 OpenBot 专用 profile，禁止读取个人 Chrome 登录数据。Python、venv、依赖不进入 .app，由安装器外置管理；普通用户无需开发环境。范围内且 policy 允许的只读免人工审批，写/执行/浏览器潜在副作用逐操作审批，密钥经设置专用安全通道。原 Context 的历史 CI/资格措辞不构成当前候选证据，现行能力状态遵循 ADR-0015；AX/记忆/定时不纳入 GA。
+diff --git a/docs/project-status.json b/docs/project-status.json
+index 6fadc56..bbebb8b 100644
+--- a/docs/project-status.json
++++ b/docs/project-status.json
+@@ -1,29 +1,244 @@
+ {
+-  "schema_version": "1.0",
++  "schema_version": "2.0",
+   "project": "OpenBot",
+-  "product_version": "1.0.0-rc.1",
++  "product_version": "0.1.0.dev0",
++  "target_product_version": "1.0.0",
+   "design_baseline_version": "1.2",
+   "license": "Apache-2.0",
++  "review_baseline_sha": "16aac6d449a8abceef7d2f9ea42467e91bcbe024",
++  "candidate_id": null,
++  "release_status": "NOT_QUALIFIED",
+   "primary_platform": {
+     "os": "Darwin",
+     "arch": "arm64",
+-    "status": "QUALIFIED_V1_SCOPE"
++    "minimum_version": "15",
++    "status": "TARGET_UNQUALIFIED"
+   },
+   "deferred_platforms": [
+-    {"os": "Darwin", "arch": "x86_64", "status": "POST_V1", "task_id": "V1-058"},
+-    {"os": "Windows", "arch": "AMD64", "status": "POST_V1", "task_id": "V1-056"},
+-    {"os": "Linux", "arch": "x86_64", "status": "POST_V1", "task_id": "V1-057"}
++    "Darwin-x86_64",
++    "Windows-AMD64",
++    "Linux-x86_64"
+   ],
++  "historical_status_ref": "docs/history/project-status-16aac6d.json",
+   "capabilities": [
+-    {"id": "cap.control_plane", "status": "VERIFIED", "provenance": "NATIVE"},
+-    {"id": "cap.workspace_tools", "status": "VERIFIED", "provenance": "NATIVE"},
+-    {"id": "cap.mcp_container_pool", "status": "VERIFIED", "provenance": "SYNTHETIC"},
+-    {"id": "cap.browser_hybrid_aci_l2", "status": "VERIFIED", "provenance": "SYNTHETIC"},
+-    {"id": "cap.macos_ax_hybrid_aci_l3_l4", "status": "VERIFIED", "provenance": "NATIVE"},
+-    {"id": "cap.multi_provider_streaming", "status": "VERIFIED", "provenance": "SYNTHETIC"},
+-    {"id": "cap.feishu_cards_v2", "status": "VERIFIED", "provenance": "SYNTHETIC"},
+-    {"id": "cap.verifiable_memory", "status": "VERIFIED", "provenance": "NATIVE"},
+-    {"id": "cap.durable_cron_triggers", "status": "VERIFIED", "provenance": "NATIVE"},
+-    {"id": "cap.desktop_client_v1", "status": "VERIFIED", "provenance": "NATIVE"}
++    {
++      "id": "cap.control_plane",
++      "wiring": "WIRED_UNVERIFIED",
++      "qualification": "NOT_RUN",
++      "evidence_tier": null,
++      "ga_scope": "GA",
++      "modules": [
++        "services/core/src/openbot/cli.py",
++        "services/core/src/openbot/adapters/local_api/server.py"
++      ],
++      "entry_points": [
++        "CLI daemon serve -> LocalControlApiServer"
++      ],
++      "tasks": [
++        "B1",
++        "B2",
++        "B3",
++        "B4",
++        "B5"
++      ],
++      "limitations": "固定测试身份/启动 epoch 与外部管理路径仍须加固。",
++      "implementation": "PRESENT",
++      "status": "WIRED_UNVERIFIED"
++    },
++    {
++      "id": "cap.workspace_tools",
++      "wiring": "WIRED_UNVERIFIED",
++      "qualification": "NOT_RUN",
++      "evidence_tier": null,
++      "ga_scope": "GA",
++      "modules": [
++        "services/core/src/openbot/application/agent_runtime.py",
++        "services/core/src/openbot/tools/workspace/read.py",
++        "services/core/src/openbot/tools/workspace/patch.py"
++      ],
++      "entry_points": [
++        "daemon --workspace-root -> AgentRuntime._workspace_tool_call"
++      ],
++      "tasks": [
++        "C2",
++        "C5",
++        "E2"
++      ],
++      "limitations": "有本地合成调用链；完整 diff、逐次审批和崩溃恢复仍须验收。",
++      "implementation": "PRESENT",
++      "status": "WIRED_UNVERIFIED"
++    },
++    {
++      "id": "cap.mcp_container_pool",
++      "wiring": "WIRED_UNVERIFIED",
++      "qualification": "NOT_RUN",
++      "evidence_tier": null,
++      "ga_scope": "GA",
++      "modules": [
++        "services/core/src/openbot/application/agent_runtime.py"
++      ],
++      "entry_points": [
++        "AgentRuntime._tool_call -> admitted demo MCP executor"
++      ],
++      "tasks": [
++        "E3",
++        "E5"
++      ],
++      "limitations": "仅演示受限工具接线，不证明通用容器池/全部 MCP 准入或回收。",
++      "implementation": "PRESENT",
++      "status": "WIRED_UNVERIFIED"
++    },
++    {
++      "id": "cap.browser_hybrid_aci_l2",
++      "wiring": "NOT_WIRED",
++      "qualification": "NOT_RUN",
++      "evidence_tier": null,
++      "ga_scope": "GA",
++      "modules": [
++        "services/core/src/openbot/tools/executors/browser/playwright_session.py",
++        "services/core/src/openbot/tools/browser/actions.py"
++      ],
++      "entry_points": [],
++      "tasks": [
++        "BR-01",
++        "BR-02",
++        "BR-03",
++        "BR-04",
++        "BR-05",
++        "BR-06",
++        "BR-07",
++        "BR-08"
++      ],
++      "limitations": "请求链、ARIA 与 driver_outcome 来自调用方；未见产品真实 Playwright 路径。",
++      "implementation": "PRESENT",
++      "status": "NOT_WIRED"
++    },
++    {
++      "id": "cap.macos_ax_hybrid_aci_l3_l4",
++      "wiring": "NOT_WIRED",
++      "qualification": "NOT_RUN",
++      "evidence_tier": null,
++      "ga_scope": "POST_GA",
++      "modules": [
++        "services/core/src/openbot/tools/desktop/macos_ax_observer.py",
++        "services/core/src/openbot/tools/desktop/macos_ax_actions.py"
++      ],
++      "entry_points": [],
++      "tasks": [
++        "V1-079",
++        "V1-080"
++      ],
++      "limitations": "模型化 raw_nodes/TCC 参数不证明原生 AX，且此范围在 GA 后。",
++      "implementation": "PRESENT",
++      "status": "NOT_WIRED"
++    },
++    {
++      "id": "cap.multi_provider_streaming",
++      "wiring": "NOT_WIRED",
++      "qualification": "NOT_RUN",
++      "evidence_tier": null,
++      "ga_scope": "GA",
++      "modules": [
++        "services/core/src/openbot/providers/openai_compatible.py",
++        "services/core/src/openbot/providers/anthropic.py",
++        "services/core/src/openbot/providers/ollama.py"
++      ],
++      "entry_points": [
++        "daemon model factory only uses OpenAI-compatible transport"
++      ],
++      "tasks": [
++        "G1",
++        "G2"
++      ],
++      "limitations": "OpenAI 兼容有运行路径；Anthropic/Ollama 模块不能证明同一受控入口已接线。",
++      "implementation": "PRESENT",
++      "status": "NOT_WIRED"
++    },
++    {
++      "id": "cap.feishu_cards_v2",
++      "wiring": "WIRED_UNVERIFIED",
++      "qualification": "NOT_RUN",
++      "evidence_tier": null,
++      "ga_scope": "GA",
++      "modules": [
++        "services/core/src/openbot/adapters/local_api/client_routes.py",
++        "services/feishu_gateway/src/openbot_feishu/live_gateway.py"
++      ],
++      "entry_points": [
++        "Feishu gateway -> restricted client ingress -> AgentRuntime"
++      ],
++      "tasks": [
++        "F1",
++        "F2",
++        "F3",
++        "F4",
++        "F5",
++        "F6",
++        "F7"
++      ],
++      "limitations": "部分入站接线；真实双向卡片审批/结果/取消和出站幂等未验收。",
++      "implementation": "PRESENT",
++      "status": "WIRED_UNVERIFIED"
++    },
++    {
++      "id": "cap.verifiable_memory",
++      "wiring": "NOT_WIRED",
++      "qualification": "NOT_RUN",
++      "evidence_tier": null,
++      "ga_scope": "POST_GA",
++      "modules": [
++        "services/core/src/openbot/application/memory.py"
++      ],
++      "entry_points": [],
++      "tasks": [
++        "V1-083"
++      ],
++      "limitations": "模块不证明产品接线；GA 后。",
++      "implementation": "PRESENT",
++      "status": "NOT_WIRED"
++    },
++    {
++      "id": "cap.durable_cron_triggers",
++      "wiring": "NOT_WIRED",
++      "qualification": "NOT_RUN",
++      "evidence_tier": null,
++      "ga_scope": "POST_GA",
++      "modules": [
++        "services/core/src/openbot/application/cron_triggers.py"
++      ],
++      "entry_points": [],
++      "tasks": [
++        "V1-084"
++      ],
++      "limitations": "模块不证明常驻调度；GA 后。",
++      "implementation": "PRESENT",
++      "status": "NOT_WIRED"
++    },
++    {
++      "id": "cap.desktop_client_v1",
++      "wiring": "WIRED_UNVERIFIED",
++      "qualification": "NOT_RUN",
++      "evidence_tier": null,
++      "ga_scope": "GA",
++      "modules": [
++        "apps/desktop/ui/app.js",
++        "apps/desktop/src-tauri/src/lib.rs"
++      ],
++      "entry_points": [
++        "ui/app.js -> Tauri restricted commands -> authenticated API"
++      ],
++      "tasks": [
++        "H1",
++        "H2",
++        "H3",
++        "H4",
++        "H5",
++        "H6",
++        "H7"
++      ],
++      "limitations": "基础视图已接线；onboarding/diff/UNKNOWN 等独立模块不能证明真实 UI 全接线。",
++      "implementation": "PRESENT",
++      "status": "WIRED_UNVERIFIED"
++    }
+   ]
+ }
+diff --git a/docs/project-status.md b/docs/project-status.md
+index c094a3b..46f156f 100644
+--- a/docs/project-status.md
++++ b/docs/project-status.md
+@@ -1,8 +1,19 @@
+-# OpenBot Public Capability & Version Status (`V1-040`)
++# OpenBot 当前能力状态 / Current capability status (A1, V1-040)
+ 
+-This document summarizes the machine-readable public status in [project-status.json](project-status.json).
++Generated by `scripts/generate_public_status.py`; edit `capability-audit.json`.
+ 
+-- **Product Target**: `v1.0.0` (`Darwin arm64` local-first AI task assistant)
+-- **Source License**: `Apache-2.0`
+-- **Deferred Post-v1 Platforms**: `Darwin x86_64` (`V1-058`), `Windows AMD64` (`V1-056`), `Linux x86_64` (`V1-057`)
+-- **Core Invariants**: Explicit approval before side effects, `UNKNOWN / RECONCILING` preservation without blind replay, zero secret exposure in `argv` or WebView DOM, and `< 100ms` physical keyboard/mouse preemption during desktop actions.
++GA target: macOS 15+ Apple Silicon. Current checkout is NOT_QUALIFIED; no release candidate.
++Module presence and manually audited wiring do not prove product qualification. Historical claims are preserved separately and do not qualify this checkout.
++
++| Capability | GA scope | Wiring | Qualification |
++|---|---|---|---|
++| cap.control_plane | GA | WIRED_UNVERIFIED | NOT_RUN |
++| cap.workspace_tools | GA | WIRED_UNVERIFIED | NOT_RUN |
++| cap.mcp_container_pool | GA | WIRED_UNVERIFIED | NOT_RUN |
++| cap.browser_hybrid_aci_l2 | GA | NOT_WIRED | NOT_RUN |
++| cap.macos_ax_hybrid_aci_l3_l4 | POST_GA | NOT_WIRED | NOT_RUN |
++| cap.multi_provider_streaming | GA | NOT_WIRED | NOT_RUN |
++| cap.feishu_cards_v2 | GA | WIRED_UNVERIFIED | NOT_RUN |
++| cap.verifiable_memory | POST_GA | NOT_WIRED | NOT_RUN |
++| cap.durable_cron_triggers | POST_GA | NOT_WIRED | NOT_RUN |
++| cap.desktop_client_v1 | GA | WIRED_UNVERIFIED | NOT_RUN |
+diff --git a/findings.md b/findings.md
+index 633d765..aa95a7b 100644
+--- a/findings.md
++++ b/findings.md
+@@ -25,3 +25,10 @@
+ - The repository started as the OpenBot v1.2 engineering design package (96 tasks across M0–P2 and 52 component decisions in `components/catalog.json`).
+ - Current host is Darwin arm64 with local CPython 3.12 and Docker Desktop 29.1.3.
+ - Routine reversible local implementation, testing, and verification proceed continuously along the task DAG, while tasks requiring native Windows/Linux hosts or dedicated Feishu/cloud credentials record explicit blockers.
++
++## 2026-11-06 GA 基线核验
++
++远端 GitHub main、本地 HEAD 与 origin/main 同为 16aac6d449a8abceef7d2f9ea42467e91bcbe024；13 个用户未跟踪副本保留。已阅读新版 GA 任务卡、ADR、映射、证据模板。旧计划的 push 授权被本轮本地限定替代。
++
++- GA 当前入口审计：AgentRuntime 发布工作区工具和 demo MCP；浏览器请求链/ARIA/driver_outcome 仍为调用方输入，未见真实 Playwright 产品接线；多 Provider 模块存在不等于同一入口完整接线。AX、记忆、定时留作 POST_GA。详见 docs/capability-audit.json。
++- A1 生成器仅支持保守未验证状态，L1 候选 aggregator 之前禁止任何 VERIFIED；缺入口/任务/限制说明或类型错误拒绝。12 负测已 RED→GREEN。
+diff --git a/plan/v1_0_0/README.md b/plan/v1_0_0/README.md
+index 140bc49..d0e16c1 100755
+--- a/plan/v1_0_0/README.md
++++ b/plan/v1_0_0/README.md
+@@ -1,3 +1,10 @@
++# GA 计划覆盖说明（2026-11-06）
++
++下方为历史 V1 交付包，原 V1-001–084 与 legacy_ids 保留。当前 GA 依赖以用户提供的新版 A–L/BR 卡为准；历史 VERIFIED 不继承为当前候选资格。产品范围、入口审计及本地证据见仓库根 README、docs/adr/0011、0015 和 docs/evidence/ga-2026-11-06.md。涉及提交/推送/发布的旧步骤不构成本轮授权。
++
++---
++## 历史 V1 计划（原文保留）
++
+ # OpenBot：MVP 收尾与 v1.0.0 交付方案
+ 
+ 日期：2026-11-05。此包用于审查、设计和开发交接，未修改或发布 OpenBot。
+diff --git a/progress.md b/progress.md
+index b34fdac..cb872bf 100644
+--- a/progress.md
++++ b/progress.md
+@@ -128,3 +128,17 @@
+ - 2026-11-05: 飞书网关普通 Task 入口绕过与 token principal 混淆 RED 2 failed 后已封闭。现有入站集成迁移到新受限入口，未删除断言。完整验证 feishu-composition-20261105：408 passed / 2 native skips，8/8 checks；实际 WebSocket 到共享 Task 仍待现场联调。
+ 
+ - 自动审批拒绝移出失败测试和全目录自动修复；未执行该命令，保留全部回归并实现 SDK 消费者。新生命周期测试暴露 stdin 未 flush 的 BrokenPipe，修复后 4/4 网关单测通过。9d25a5d 的 CI 暴露旧入站测试仍走普通 Task 入口；后续共享入口提交迁移该集成，保留原去重/ACK/拒绝断言。
++
++## 2026-11-06 GA 本地实施
++
++已核验基线与未跟踪文件；正在复现 A0/A2。未提交、推送或发送外部消息。
++
++A0/A2 RED: 平台与 CLI 4 failed/2 passed；UI 2 failed/6 passed；rustfmt 复现 lib.rs 一处格式差异。已先补 ADR-0004 与客户端合同，再做最小平台分支与枚举修复；UI GREEN 8 passed。发现并复用 /private/tmp 的固定 Rust 1.91.0，无需安装新工具链。Python heredoc 曾遇系统 Python 非 UTF-8 解析失败，无文件写入；改用 apply_patch。
++
++A0/A2 相关回归 20 passed；KEEP_UNKNOWN CLI 后续 3 参数化场景通过。Rust 1.91.0 fmt/test/build 均通过（5 Rust tests）。SDK 专项 76 passed。完整 M0 验证 7/8 checks 通过；pytest 6 failed/587 passed/38 skipped，全部失败位于原有未跟踪的“2”副本：client_control 一项及 feishu_live_gateway 五项。原文件保留，不跳过或改断言。A3 npm test 原因是缺 tests/website.test.mjs；补真实静态测试后 3 passed，并新增本地 CI job，尚无远端 run。
++Linux 临时容器首跑因 64MB tmpfs 小于 doctor 512MB 门限正确告警；调整测试临时盘容量到 1GB 重跑，不改产品阈值。新增 API 测试误用 approval preview 的 state 字段，按既有 schema 更正为 status（非产品修改）。
++
++A1/A4：ADR-0015、入口/模块/盲区清单与保守状态生成已完成本地检查；旧状态快照与 HEAD 内容一致，当前没有 VERIFIED/QUALIFIED 声明。A1 初始 RED 3 failed → GREEN 3 passed。独立只读审阅发现缺审计依据仍可生成，新增 12 反例 RED 12 failed → GREEN 12 passed；合并状态/官网 Python 测试 16 passed。保留 Rust 8/10 evidence 上限差异为 H2 后续，未扩大本批。
++Linux doctor 禁网容器探针 PASS（Linux aarch64，合成 profile，非原生产品资格）。本批日志/补充报告保存 evidence/ga/local-20261106；SDK 专项 76 passed 的终端结果另记录，不伪造原始日志。当前相关回归 25 passed；最后修复后的全量结果待汇总。未提交、推送或外发消息。
++
++最终 ga-a0-a4-review-fixed：pytest 602 passed / 6 failed / 38 skipped；其余 7 checks PASS。全部六项失败仍在原有未跟踪副本，未隐藏。证据文档 docs/evidence/ga-2026-11-06.md 已补齐，下一批 B1/B2/B3，再 BR-01。
+diff --git a/services/core/src/openbot/application/doctor.py b/services/core/src/openbot/application/doctor.py
+index fa26a5b..b7f35e8 100644
+--- a/services/core/src/openbot/application/doctor.py
++++ b/services/core/src/openbot/application/doctor.py
+@@ -8,7 +8,7 @@ from dataclasses import dataclass
+ from pathlib import Path
+ from typing import Any, Literal
+ 
+-type ProbeStatus = Literal["OK", "WARN", "FAIL", "FIXED"]
++type ProbeStatus = Literal["OK", "WARN", "FAIL", "FIXED", "NOT_APPLICABLE"]
+ 
+ 
+ @dataclass(frozen=True, slots=True)
+@@ -79,14 +79,17 @@ class DoctorService:
+         probes.append(DoctorProbeResult("single_instance_lock", p3_status, p3_detail))
+ 
+         # 4. macOS Keychain binary availability
+-        kc_ok = Path("/usr/bin/security").is_file()
+-        probes.append(
+-            DoctorProbeResult(
+-                "macos_keychain",
+-                "OK" if kc_ok else "WARN",
+-                "/usr/bin/security available" if kc_ok else "Keychain binary unavailable",
++        if sys.platform == "darwin":
++            kc_ok = Path("/usr/bin/security").is_file()
++            probes.append(
++                DoctorProbeResult(
++                    "macos_keychain",
++                    "OK" if kc_ok else "FAIL",
++                    "/usr/bin/security available" if kc_ok else "Keychain binary unavailable",
++                )
+             )
+-        )
++        else:
++            probes.append(DoctorProbeResult("macos_keychain", "NOT_APPLICABLE", "Requires macOS"))
+ 
+         # 5. Container runtime socket & pinned catalog
+         cat_ok = (self._root / "components/locks/mcp-catalog.json").is_file()
+@@ -137,7 +140,9 @@ class DoctorService:
+         )
+ 
+         overall = (
+-            "PASS" if all(p.status in {"OK", "FIXED"} for p in probes) else "ATTENTION_REQUIRED"
++            "PASS"
++            if all(p.status in {"OK", "FIXED", "NOT_APPLICABLE"} for p in probes)
++            else "ATTENTION_REQUIRED"
+         )
+         return {
+             "status": overall,
+diff --git a/services/core/src/openbot/cli.py b/services/core/src/openbot/cli.py
+index e80cde8..61d2f87 100644
+--- a/services/core/src/openbot/cli.py
++++ b/services/core/src/openbot/cli.py
+@@ -277,10 +277,10 @@ def build_cli_parser() -> argparse.ArgumentParser:
+     p_orec.add_argument("--expected-version", type=int, required=True)
+     p_orec.add_argument(
+         "--outcome",
+-        choices=("CONFIRMED_SUCCEEDED", "CONFIRMED_NOT_EXECUTED"),
++        choices=("CONFIRMED_SUCCEEDED", "CONFIRMED_FAILED_NO_EFFECT", "KEEP_UNKNOWN"),
+         required=True,
+     )
+-    p_orec.add_argument("--evidence-content", required=True)
++    p_orec.add_argument("--evidence-content", default=None)
+     p_orec.add_argument("--idempotency-key", default=None)
+     p_orec.add_argument("--profile-dir", type=Path, default=None)
+     p_orec.add_argument("--timeout-ms", type=int, default=5000)
+@@ -470,22 +470,26 @@ def _dispatch_authenticated(
+     elif args.group == "operation" and args.action == "show":
+         resp = session.call("GET", f"/v1/operations/{args.operation_id}")
+     elif args.group == "operation" and args.action == "reconcile":
+-        ev_resp = session.call(
+-            "POST",
+-            f"/v1/operations/{args.operation_id}/evidence",
+-            body={"content": args.evidence_content, "mime": "text/plain"},
+-            idempotency_key=f"{idem}_ev",
+-        )
+-        if ev_resp.status_code >= 400:
+-            return _map_http_error(ev_resp, as_json=as_json)
+-        art_id = str(ev_resp.json()["object_id"])
++        if args.outcome != "KEEP_UNKNOWN" and not (args.evidence_content or "").strip():
++            return 6, _format_output({"code": "EVIDENCE_CONTENT_REQUIRED"}, as_json=as_json)
++        artifact_ids = []
++        if args.evidence_content:
++            ev_resp = session.call(
++                "POST",
++                f"/v1/operations/{args.operation_id}/evidence",
++                body={"content": args.evidence_content, "mime": "text/plain"},
++                idempotency_key=f"{idem}_ev",
++            )
++            if ev_resp.status_code >= 400:
++                return _map_http_error(ev_resp, as_json=as_json)
++            artifact_ids.append(str(ev_resp.json()["object_id"]))
+         resp = session.call(
+             "POST",
+             f"/v1/operations/{args.operation_id}/reconcile",
+             body={
+                 "expected_version": args.expected_version,
+                 "outcome": args.outcome,
+-                "evidence_artifact_ids": [art_id],
++                "evidence_artifact_ids": artifact_ids,
+             },
+             idempotency_key=idem,
+         )
+diff --git a/task_plan.md b/task_plan.md
+index 4f84327..2d58258 100644
+--- a/task_plan.md
++++ b/task_plan.md
+@@ -1,3 +1,34 @@
++# OpenBot GA 本地实施（2026-11-06）
++
++当前目标：按 `/Users/Zhuanz/Documents/Codex/2026-11-06/referenced-chatgpt-conversation-this-is-an/outputs/OpenBot-GA` 新版任务卡推进；05 原文仅追溯。
++本轮授权：仅本地实现、测试、文档；禁止提交、推送、合并、发布、远端设置与第三方消息。下方 11-05 授权和范围仅为历史，不适用于本轮。
++产品决策：macOS 15+ ARM；managed Chromium/Playwright + system Chrome，专用 profile；Python/venv/依赖在 .app 外；策略允许的范围内只读免人工审批，写/执行/浏览器副作用逐操作审批，密钥专用通道。
++
++## 当前批次
++
++1. [complete local scope] A0/A2：平台探针、Rust fmt 与核对枚举已修复；远端同候选 CI、原生 UI 往返仍未验证，卡片不标 DONE。
++2. [complete local scope] A1/A3/A4：入口审计、保守状态生成、官网真实测试、本地 CI 和历史文档说明已落地；只读审阅 P2 缺维度校验已 RED→GREEN 修复。
++3. [next ready] B1–B5：可信启动/身份/epoch/恢复合同与实现；前置就绪后优先 BR-01 原生双模式隔离有界验证。
++4. [pending] 继续新版 GA DAG 的独立就绪任务；缺签名/租户/原生资格只阻塞受影响门禁。
++
++验证：失败用例 RED→GREEN、相关回归、diff/机密检查；区分 UNIT/SYNTHETIC/NATIVE/LIVE_EXTERNAL；未经完整验收不更新 GA DONE。
++保留全部 OB/V1/A–L/BR ID、用户改动与未跟踪文件。凭据不进入文件、日志、模型或证据。
++
++## 当前发现与偏离
++
++- 全量 pytest 包含用户未跟踪副本，6 项失败保留；不删除、不放宽、不忽略。最新结果与命令见 docs/evidence/ga-2026-11-06.md。
++- 当前没有发布候选；全部公开能力 NOT_WIRED/WIRED_UNVERIFIED，qualification=NOT_RUN。L1 聚合器实施前不开放 VERIFIED。
++- Final review: one read-only independent reviewer; one P2 fixed with 12 RED-to-GREEN cases. Deferred minor: existing Rust 8 evidence limit vs public schema 10; H2 follow-up.
++
++- 本地 HEAD/origin-main 均为 16aac6d；远端 API 亦返回同 SHA。
++- 工作区原有 13 个未跟踪的“2”副本，不读作权威实现，不清理。
++- 本次只留工作区 diff，不执行历史计划中的 commit/push/发布步骤；不建立会隐去用户未跟踪文件的新基线。
++- OpenViking Experience 查询无匹配；计划目录为实施事实源。
++- 技能缓存 planning-with-files 3.28.0 路径缺失，已读取现存主机版本；workflow 已确认为 .github/workflows/pr.yml。
++
++---
++## 历史计划（保留，以下授权与状态不代表本轮）
++
+ # OpenBot v1.2 实施计划
+ 
+ 目标：保留 OB-001 至 OB-096，按依赖实施到 M3；任务完成须有正向、负向和所需真实环境证据。
+diff --git a/tests/contracts/local_api/test_local_api_contracts.py b/tests/contracts/local_api/test_local_api_contracts.py
+index 533a909..0d11b0a 100644
+--- a/tests/contracts/local_api/test_local_api_contracts.py
++++ b/tests/contracts/local_api/test_local_api_contracts.py
+@@ -124,7 +124,17 @@ def _headers(token: str, **extra: str) -> dict[str, str]:
+     return base
+ 
+ 
+-def test_task_lifecycle_approval_preview_secret_omission_reconcile_and_sse_cursors(local_api_env):
++@pytest.mark.parametrize(
++    ("outcome", "operation_state"),
++    [
++        ("CONFIRMED_SUCCEEDED", "SUCCEEDED"),
++        ("CONFIRMED_FAILED_NO_EFFECT", "FAILED"),
++        ("KEEP_UNKNOWN", "UNKNOWN"),
++    ],
++)
++def test_task_lifecycle_approval_preview_secret_omission_reconcile_and_sse_cursors(
++    local_api_env, outcome, operation_state
++):
+     api, context, writer, tasks, ops, dispatcher, recovery, owner_token, _, _ = local_api_env
+ 
+     # 1. Health & Create Task + Idempotency conflict check (409 on same key with different goal)
+@@ -274,6 +284,41 @@ def test_task_lifecycle_approval_preview_secret_omission_reconcile_and_sse_curso
+     cur_op_ver = api.handle(
+         ApiRequest("GET", f"/v1/operations/{op_id}", headers=_headers(owner_token))
+     ).json()["version"]
++    for bad_outcome, evidence_ids in [
++        ("CONFIRMED_NOT_EXECUTED", [art_id]),
++        ("SUCCEEDED", [art_id]),
++        ("CONFIRMED_FAILED_NO_EFFECT", []),
++    ]:
++        invalid = api.handle(
++            ApiRequest(
++                "POST",
++                f"/v1/operations/{op_id}/reconcile",
++                headers=_headers(owner_token),
++                body=json.dumps(
++                    {
++                        "expected_version": cur_op_ver,
++                        "outcome": bad_outcome,
++                        "evidence_artifact_ids": evidence_ids,
++                    }
++                ),
++            )
++        )
++        assert invalid.status_code == 400
++    stale = api.handle(
++        ApiRequest(
++            "POST",
++            f"/v1/operations/{op_id}/reconcile",
++            headers=_headers(owner_token),
++            body=json.dumps(
++                {
++                    "expected_version": cur_op_ver - 1,
++                    "outcome": outcome,
++                    "evidence_artifact_ids": [art_id],
++                }
++            ),
++        )
++    )
++    assert stale.status_code == 409
+     rec_res = api.handle(
+         ApiRequest(
+             "POST",
+@@ -282,14 +327,20 @@ def test_task_lifecycle_approval_preview_secret_omission_reconcile_and_sse_curso
+             body=json.dumps(
+                 {
+                     "expected_version": cur_op_ver,
+-                    "outcome": "CONFIRMED_SUCCEEDED",
+-                    "evidence_artifact_ids": [art_id],
++                    "outcome": outcome,
++                    "evidence_artifact_ids": [] if outcome == "KEEP_UNKNOWN" else [art_id],
+                 }
+             ),
+         )
+     )
+     assert rec_res.status_code == 200
+-    assert rec_res.json()["operation_state"] == "SUCCEEDED"
++    assert rec_res.json()["operation_state"] == operation_state
++    assert (
++        api.handle(
++            ApiRequest("GET", f"/v1/approvals/{apr_id}/preview", headers=_headers(owner_token))
++        ).json()["status"]
++        == "CONSUMED"
++    )
+ 
+     # 4. SSE cursor checks: conflict between after_seq and Last-Event-ID -> 400; expired -> 410
+     sse_conflict = api.handle(
+diff --git a/tests/integration/cli/test_cli_workflow.py b/tests/integration/cli/test_cli_workflow.py
+index 7b809b0..11f3646 100644
+--- a/tests/integration/cli/test_cli_workflow.py
++++ b/tests/integration/cli/test_cli_workflow.py
+@@ -4,6 +4,7 @@ import subprocess
+ import sys
+ from pathlib import Path
+ 
++import pytest
+ from openbot.adapters.local_api.server import ApiRequest, ApiResponse
+ from openbot.cli import (
+     CliApiSession,
+@@ -33,8 +34,18 @@ class InProcessApiTransport:
+         return self._server.handle(req)
+ 
+ 
++@pytest.mark.parametrize(
++    ("outcome", "operation_state"),
++    [
++        ("CONFIRMED_SUCCEEDED", "SUCCEEDED"),
++        ("CONFIRMED_FAILED_NO_EFFECT", "FAILED"),
++        ("KEEP_UNKNOWN", "UNKNOWN"),
++    ],
++)
+ def test_cli_full_task_approval_cancel_reconcile_resume_workflow_without_sqlite_bypass(
+     local_api_env,
++    outcome,
++    operation_state,
+ ):
+     api, context, writer, tasks, ops, dispatcher, recovery, owner_token, gw_token, _ = local_api_env
+     from openbot.application.resources import ResourceRequest
+@@ -180,9 +191,8 @@ def test_cli_full_task_approval_cancel_reconcile_resume_workflow_without_sqlite_
+             "--expected-version",
+             "4",
+             "--outcome",
+-            "CONFIRMED_SUCCEEDED",
+-            "--evidence-content",
+-            "cli verified receipt",
++            outcome,
++            *([] if outcome == "KEEP_UNKNOWN" else ["--evidence-content", "cli verified receipt"]),
+             "--idempotency-key",
+             "cli-rec-k1",
+             "--json",
+@@ -190,7 +200,14 @@ def test_cli_full_task_approval_cancel_reconcile_resume_workflow_without_sqlite_
+         session=session,
+     )
+     assert code_rec == 0
+-    assert json.loads(out_rec)["operation_state"] == "SUCCEEDED"
++    assert json.loads(out_rec)["operation_state"] == operation_state
++    if outcome == "KEEP_UNKNOWN":
++        code_show, out_show = run_cli_command(
++            ["task", "show", "--task-id", task_id, "--json"], session=session
++        )
++        assert code_show == 0
++        assert json.loads(out_show)["state"] == "RECONCILING"
++        return
+ 
+     # Resume task from RECONCILING -> QUEUED via CLI, then cancel via CLI
+     code_show, out_show = run_cli_command(
+diff --git a/tests/unit/test_v1_daemon_resilience_and_doctor.py b/tests/unit/test_v1_daemon_resilience_and_doctor.py
+index 0c2aa62..14c2824 100644
+--- a/tests/unit/test_v1_daemon_resilience_and_doctor.py
++++ b/tests/unit/test_v1_daemon_resilience_and_doctor.py
+@@ -4,6 +4,7 @@ import sys
+ from pathlib import Path
+ 
+ import pytest
++from openbot.application.doctor import DoctorService
+ from openbot.cli import run_cli_command
+ from openbot.domain.clock import ClockSnapshot, SleepWakeDetector
+ from openbot.observability.diagnostics import (
+@@ -125,3 +126,28 @@ def test_v1_072_074_circuit_breaker_step_resume_and_doctor_fix_safe(tmp_path: Pa
+     if sys.platform != "win32":
+         assert (os.lstat(tok).st_mode & 0o077) == 0
+     assert not (prof / "stale_daemon.pid").exists()
++
++
++@pytest.mark.parametrize(
++    ("platform_name", "binary_present", "expected"),
++    [
++        ("linux", False, "NOT_APPLICABLE"),
++        ("linux", True, "NOT_APPLICABLE"),
++        ("darwin", False, "FAIL"),
++        ("darwin", True, "OK"),
++    ],
++)
++def test_doctor_keychain_probe_respects_platform(
++    tmp_path: Path, monkeypatch, platform_name: str, binary_present: bool, expected: str
++) -> None:
++    original_is_file = Path.is_file
++    monkeypatch.setattr(sys, "platform", platform_name)
++    monkeypatch.setattr(
++        Path,
++        "is_file",
++        lambda p: binary_present if str(p) == "/usr/bin/security" else original_is_file(p),
++    )
++    report = DoctorService(tmp_path).run_diagnostics(fix_safe=True)
++    probe = next(p for p in report["probes"] if p["probe_id"] == "macos_keychain")
++    assert probe["status"] == expected
++    assert report["status"] == ("ATTENTION_REQUIRED" if expected == "FAIL" else "PASS")
+diff --git a/apps/website/tests/website.test.mjs b/apps/website/tests/website.test.mjs
+new file mode 100644
+index 0000000..e37b437
+--- /dev/null
++++ b/apps/website/tests/website.test.mjs
+@@ -0,0 +1,27 @@
++import assert from 'node:assert/strict';
++import { readFileSync } from 'node:fs';
++import test from 'node:test';
++
++const root = new URL('../', import.meta.url);
++const status = JSON.parse(readFileSync(new URL('../../docs/project-status.json', root), 'utf8'));
++const manifest = JSON.parse(readFileSync(new URL('public/releases.manifest.json', root), 'utf8'));
++
++test('website release manifest identifies the same project as the public status', () => {
++  assert.equal(manifest.project, status.project);
++});
++
++for (const [locale, language, other] of [['zh', 'zh-CN', 'en'], ['en', 'en', 'zh']]) {
++  test(`${locale} landing page has working section links and a language switch`, () => {
++    const html = readFileSync(new URL(`src/pages/${locale}/index.html`, root), 'utf8');
++    assert.ok(html.includes(`<html lang="${language}">`));
++    assert.match(html, /<h1>[^<]+<\/h1>/);
++    assert.ok(html.includes(status.license));
++    assert.ok(html.includes(status.release_status));
++    assert.ok(html.includes(`macOS ${status.primary_platform.minimum_version}+`));
++    assert.ok(html.includes(`href="/${other}/"`));
++    const sections = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]));
++    const anchors = [...html.matchAll(/href="#([^"]+)"/g)].map(m => m[1]);
++    assert.ok(anchors.length > 0);
++    for (const anchor of anchors) assert.ok(sections.has(anchor), `Missing #${anchor}`);
++  });
++}
+diff --git a/docs/capability-audit.json b/docs/capability-audit.json
+new file mode 100644
+index 0000000..a1fcbd4
+--- /dev/null
++++ b/docs/capability-audit.json
+@@ -0,0 +1,206 @@
++{
++  "product_version": "0.1.0.dev0",
++  "review_baseline_sha": "16aac6d449a8abceef7d2f9ea42467e91bcbe024",
++  "method": "Manual entry-point tracing and repository file checks; no dynamic import or qualification inference. Partial wiring uses WIRED_UNVERIFIED and explicit limitations.",
++  "capabilities": [
++    {
++      "id": "cap.control_plane",
++      "wiring": "WIRED_UNVERIFIED",
++      "qualification": "NOT_RUN",
++      "evidence_tier": null,
++      "ga_scope": "GA",
++      "modules": [
++        "services/core/src/openbot/cli.py",
++        "services/core/src/openbot/adapters/local_api/server.py"
++      ],
++      "entry_points": [
++        "CLI daemon serve -> LocalControlApiServer"
++      ],
++      "tasks": [
++        "B1",
++        "B2",
++        "B3",
++        "B4",
++        "B5"
++      ],
++      "limitations": "固定测试身份/启动 epoch 与外部管理路径仍须加固。"
++    },
++    {
++      "id": "cap.workspace_tools",
++      "wiring": "WIRED_UNVERIFIED",
++      "qualification": "NOT_RUN",
++      "evidence_tier": null,
++      "ga_scope": "GA",
++      "modules": [
++        "services/core/src/openbot/application/agent_runtime.py",
++        "services/core/src/openbot/tools/workspace/read.py",
++        "services/core/src/openbot/tools/workspace/patch.py"
++      ],
++      "entry_points": [
++        "daemon --workspace-root -> AgentRuntime._workspace_tool_call"
++      ],
++      "tasks": [
++        "C2",
++        "C5",
++        "E2"
++      ],
++      "limitations": "有本地合成调用链；完整 diff、逐次审批和崩溃恢复仍须验收。"
++    },
++    {
++      "id": "cap.mcp_container_pool",
++      "wiring": "WIRED_UNVERIFIED",
++      "qualification": "NOT_RUN",
++      "evidence_tier": null,
++      "ga_scope": "GA",
++      "modules": [
++        "services/core/src/openbot/application/agent_runtime.py"
++      ],
++      "entry_points": [
++        "AgentRuntime._tool_call -> admitted demo MCP executor"
++      ],
++      "tasks": [
++        "E3",
++        "E5"
++      ],
++      "limitations": "仅演示受限工具接线，不证明通用容器池/全部 MCP 准入或回收。"
++    },
++    {
++      "id": "cap.browser_hybrid_aci_l2",
++      "wiring": "NOT_WIRED",
++      "qualification": "NOT_RUN",
++      "evidence_tier": null,
++      "ga_scope": "GA",
++      "modules": [
++        "services/core/src/openbot/tools/executors/browser/playwright_session.py",
++        "services/core/src/openbot/tools/browser/actions.py"
++      ],
++      "entry_points": [],
++      "tasks": [
++        "BR-01",
++        "BR-02",
++        "BR-03",
++        "BR-04",
++        "BR-05",
++        "BR-06",
++        "BR-07",
++        "BR-08"
++      ],
++      "limitations": "请求链、ARIA 与 driver_outcome 来自调用方；未见产品真实 Playwright 路径。"
++    },
++    {
++      "id": "cap.macos_ax_hybrid_aci_l3_l4",
++      "wiring": "NOT_WIRED",
++      "qualification": "NOT_RUN",
++      "evidence_tier": null,
++      "ga_scope": "POST_GA",
++      "modules": [
++        "services/core/src/openbot/tools/desktop/macos_ax_observer.py",
++        "services/core/src/openbot/tools/desktop/macos_ax_actions.py"
++      ],
++      "entry_points": [],
++      "tasks": [
++        "V1-079",
++        "V1-080"
++      ],
++      "limitations": "模型化 raw_nodes/TCC 参数不证明原生 AX，且此范围在 GA 后。"
++    },
++    {
++      "id": "cap.multi_provider_streaming",
++      "wiring": "NOT_WIRED",
++      "qualification": "NOT_RUN",
++      "evidence_tier": null,
++      "ga_scope": "GA",
++      "modules": [
++        "services/core/src/openbot/providers/openai_compatible.py",
++        "services/core/src/openbot/providers/anthropic.py",
++        "services/core/src/openbot/providers/ollama.py"
++      ],
++      "entry_points": [
++        "daemon model factory only uses OpenAI-compatible transport"
++      ],
++      "tasks": [
++        "G1",
++        "G2"
++      ],
++      "limitations": "OpenAI 兼容有运行路径；Anthropic/Ollama 模块不能证明同一受控入口已接线。"
++    },
++    {
++      "id": "cap.feishu_cards_v2",
++      "wiring": "WIRED_UNVERIFIED",
++      "qualification": "NOT_RUN",
++      "evidence_tier": null,
++      "ga_scope": "GA",
++      "modules": [
++        "services/core/src/openbot/adapters/local_api/client_routes.py",
++        "services/feishu_gateway/src/openbot_feishu/live_gateway.py"
++      ],
++      "entry_points": [
++        "Feishu gateway -> restricted client ingress -> AgentRuntime"
++      ],
++      "tasks": [
++        "F1",
++        "F2",
++        "F3",
++        "F4",
++        "F5",
++        "F6",
++        "F7"
++      ],
++      "limitations": "部分入站接线；真实双向卡片审批/结果/取消和出站幂等未验收。"
++    },
++    {
++      "id": "cap.verifiable_memory",
++      "wiring": "NOT_WIRED",
++      "qualification": "NOT_RUN",
++      "evidence_tier": null,
++      "ga_scope": "POST_GA",
++      "modules": [
++        "services/core/src/openbot/application/memory.py"
++      ],
++      "entry_points": [],
++      "tasks": [
++        "V1-083"
++      ],
++      "limitations": "模块不证明产品接线；GA 后。"
++    },
++    {
++      "id": "cap.durable_cron_triggers",
++      "wiring": "NOT_WIRED",
++      "qualification": "NOT_RUN",
++      "evidence_tier": null,
++      "ga_scope": "POST_GA",
++      "modules": [
++        "services/core/src/openbot/application/cron_triggers.py"
++      ],
++      "entry_points": [],
++      "tasks": [
++        "V1-084"
++      ],
++      "limitations": "模块不证明常驻调度；GA 后。"
++    },
++    {
++      "id": "cap.desktop_client_v1",
++      "wiring": "WIRED_UNVERIFIED",
++      "qualification": "NOT_RUN",
++      "evidence_tier": null,
++      "ga_scope": "GA",
++      "modules": [
++        "apps/desktop/ui/app.js",
++        "apps/desktop/src-tauri/src/lib.rs"
++      ],
++      "entry_points": [
++        "ui/app.js -> Tauri restricted commands -> authenticated API"
++      ],
++      "tasks": [
++        "H1",
++        "H2",
++        "H3",
++        "H4",
++        "H5",
++        "H6",
++        "H7"
++      ],
++      "limitations": "基础视图已接线；onboarding/diff/UNKNOWN 等独立模块不能证明真实 UI 全接线。"
++    }
++  ]
++}
+diff --git a/docs/history/project-status-16aac6d.json b/docs/history/project-status-16aac6d.json
+new file mode 100644
+index 0000000..6fadc56
+--- /dev/null
++++ b/docs/history/project-status-16aac6d.json
+@@ -0,0 +1,29 @@
++{
++  "schema_version": "1.0",
++  "project": "OpenBot",
++  "product_version": "1.0.0-rc.1",
++  "design_baseline_version": "1.2",
++  "license": "Apache-2.0",
++  "primary_platform": {
++    "os": "Darwin",
++    "arch": "arm64",
++    "status": "QUALIFIED_V1_SCOPE"
++  },
++  "deferred_platforms": [
++    {"os": "Darwin", "arch": "x86_64", "status": "POST_V1", "task_id": "V1-058"},
++    {"os": "Windows", "arch": "AMD64", "status": "POST_V1", "task_id": "V1-056"},
++    {"os": "Linux", "arch": "x86_64", "status": "POST_V1", "task_id": "V1-057"}
++  ],
++  "capabilities": [
++    {"id": "cap.control_plane", "status": "VERIFIED", "provenance": "NATIVE"},
++    {"id": "cap.workspace_tools", "status": "VERIFIED", "provenance": "NATIVE"},
++    {"id": "cap.mcp_container_pool", "status": "VERIFIED", "provenance": "SYNTHETIC"},
++    {"id": "cap.browser_hybrid_aci_l2", "status": "VERIFIED", "provenance": "SYNTHETIC"},
++    {"id": "cap.macos_ax_hybrid_aci_l3_l4", "status": "VERIFIED", "provenance": "NATIVE"},
++    {"id": "cap.multi_provider_streaming", "status": "VERIFIED", "provenance": "SYNTHETIC"},
++    {"id": "cap.feishu_cards_v2", "status": "VERIFIED", "provenance": "SYNTHETIC"},
++    {"id": "cap.verifiable_memory", "status": "VERIFIED", "provenance": "NATIVE"},
++    {"id": "cap.durable_cron_triggers", "status": "VERIFIED", "provenance": "NATIVE"},
++    {"id": "cap.desktop_client_v1", "status": "VERIFIED", "provenance": "NATIVE"}
++  ]
++}
+diff --git a/docs/adr/0015-capability-evidence.md b/docs/adr/0015-capability-evidence.md
+new file mode 100644
+index 0000000..865904e
+--- /dev/null
++++ b/docs/adr/0015-capability-evidence.md
+@@ -0,0 +1,11 @@
++# ADR-0015：能力接线与资格证据
++
++状态：接受本地实施，2026-11-06；对应 GA A1/A4、V1-001/002/004/040/041/046。产品决策沿用用户确认的 GA 计划，不改变运行时权限。
++
++实现文件存在、入口已接线、合成验证、原生资格与真实外部服务分别记录。`docs/capability-audit.json` 是人工核查过的入口/模块/证据缺口清单，生成器只核对受控仓库文件存在，不 import、不执行模块，也不由文件存在推断接线或资格。接线结论须注明定位和盲区。
++
++`scripts/generate_public_status.py` 从该审计清单生成 `docs/project-status.json` 和 Markdown；CI 比较生成内容，缺文件、缺维度、未知状态和直接提升 VERIFIED 均失败。当前 A1 生成器只输出 NOT_WIRED / WIRED_UNVERIFIED，qualification=NOT_RUN；不能提升为 GA VERIFIED。L1 后续接入按候选 SHA、制品 hash、平台、模式和完整日志验证的 release aggregator 后才能开放提升，不能凭调用方 boolean 或 NATIVE 标签放行。
++
++旧 `project-status.json` 保存为 `docs/history/project-status-16aac6d.json`。它的 VERIFIED/QUALIFIED 只保留为历史声明，不导入新候选。无 DDL 或运行时通信变更；本地静态状态文件 schema_version 由 1.0 改为 2.0，旧消费者必须拒绝未知 schema，官网本批同步当前范围。所有 OB/V1 编号和原状态保留。
++
++GA 范围：macOS 15+ Apple Silicon；managed Chromium/Playwright 与 system Chrome 均需专用 profile 和 BR-01 真实隔离证据；Python/venv/依赖由安装器在 .app 外管理；AX、记忆、定时为 POST_GA。文件清单和静态接线审计不能替代 BR 原生门禁、签名安装或 LIVE_EXTERNAL。
+diff --git a/scripts/generate_public_status.py b/scripts/generate_public_status.py
+new file mode 100644
+index 0000000..3d61a82
+--- /dev/null
++++ b/scripts/generate_public_status.py
+@@ -0,0 +1,117 @@
++"""Generate conservative development capability status, never release qualification (A1)."""
++
++import argparse
++import json
++from pathlib import Path
++from typing import Any
++
++ROOT = Path(__file__).resolve().parents[1]
++
++
++def build_status(audit: dict[str, Any], root: Path) -> dict[str, Any]:
++    if not all(
++        isinstance(audit.get(field), str) and audit[field].strip()
++        for field in ("method", "product_version", "review_baseline_sha")
++    ) or not isinstance(audit.get("capabilities"), list):
++        raise ValueError("PUBLIC_STATUS_AUDIT_BASIS_REQUIRED")
++    capabilities = []
++    seen: set[str] = set()
++    for cap in audit["capabilities"]:
++        if (
++            not isinstance(cap, dict)
++            or not all(
++                isinstance(cap.get(field), str) and cap[field].strip()
++                for field in ("id", "wiring", "qualification", "ga_scope", "limitations")
++            )
++            or "evidence_tier" not in cap
++            or not all(
++                isinstance(cap.get(field), list)
++                and all(isinstance(value, str) and value.strip() for value in cap[field])
++                for field in ("modules", "entry_points", "tasks")
++            )
++            or not cap["tasks"]
++            or (cap["wiring"] == "WIRED_UNVERIFIED" and not cap["entry_points"])
++        ):
++            raise ValueError("PUBLIC_STATUS_AUDIT_BASIS_REQUIRED")
++        if (
++            cap["id"] in seen
++            or cap["wiring"] not in {"NOT_WIRED", "WIRED_UNVERIFIED"}
++            or cap["qualification"] != "NOT_RUN"
++            or cap["evidence_tier"] is not None
++            or cap["ga_scope"] not in {"GA", "POST_GA"}
++            or not cap["modules"]
++        ):
++            raise ValueError("PUBLIC_STATUS_UNPROVEN_QUALIFICATION")
++        seen.add(cap["id"])
++        for module in cap["modules"]:
++            path = root / module
++            if not path.resolve().is_relative_to(root.resolve()) or not path.is_file():
++                raise ValueError("PUBLIC_STATUS_MODULE_MISSING_OR_OUTSIDE_ROOT")
++        capabilities.append({**cap, "implementation": "PRESENT", "status": cap["wiring"]})
++    if not capabilities:
++        raise ValueError("PUBLIC_STATUS_CAPABILITIES_MISSING")
++    return {
++        "schema_version": "2.0",
++        "project": "OpenBot",
++        "product_version": audit["product_version"],
++        "target_product_version": "1.0.0",
++        "design_baseline_version": "1.2",
++        "license": "Apache-2.0",
++        "review_baseline_sha": audit["review_baseline_sha"],
++        "candidate_id": None,
++        "release_status": "NOT_QUALIFIED",
++        "primary_platform": {
++            "os": "Darwin",
++            "arch": "arm64",
++            "minimum_version": "15",
++            "status": "TARGET_UNQUALIFIED",
++        },
++        "deferred_platforms": ["Darwin-x86_64", "Windows-AMD64", "Linux-x86_64"],
++        "historical_status_ref": "docs/history/project-status-16aac6d.json",
++        "capabilities": capabilities,
++    }
++
++
++def render_markdown(doc: dict[str, Any]) -> str:
++    lines = [
++        "# OpenBot 当前能力状态 / Current capability status (A1, V1-040)",
++        "",
++        "Generated by `scripts/generate_public_status.py`; edit `capability-audit.json`.",
++        "",
++        "GA target: macOS 15+ Apple Silicon. "
++        "Current checkout is NOT_QUALIFIED; no release candidate.",
++        "Module presence and manually audited wiring do not prove product qualification. "
++        "Historical claims are preserved separately and do not qualify this checkout.",
++        "",
++        "| Capability | GA scope | Wiring | Qualification |",
++        "|---|---|---|---|",
++    ]
++    lines.extend(
++        f"| {c['id']} | {c['ga_scope']} | {c['wiring']} | {c['qualification']} |"
++        for c in doc["capabilities"]
++    )
++    return "\n".join(lines) + "\n"
++
++
++def main() -> int:
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--check", action="store_true")
++    args = parser.parse_args()
++    audit = json.loads((ROOT / "docs/capability-audit.json").read_text(encoding="utf-8"))
++    doc = build_status(audit, ROOT)
++    outputs = {
++        "docs/project-status.json": json.dumps(doc, ensure_ascii=False, indent=2) + "\n",
++        "docs/project-status.md": render_markdown(doc),
++    }
++    for name, content in outputs.items():
++        path = ROOT / name
++        if args.check:
++            if not path.is_file() or path.read_text(encoding="utf-8") != content:
++                raise ValueError(f"PUBLIC_STATUS_GENERATED_FILE_STALE: {name}")
++        else:
++            path.write_text(content, encoding="utf-8")
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/tests/unit/test_ga_public_status.py b/tests/unit/test_ga_public_status.py
+new file mode 100644
+index 0000000..fc236fc
+--- /dev/null
++++ b/tests/unit/test_ga_public_status.py
+@@ -0,0 +1,73 @@
++import copy
++import json
++import subprocess
++import sys
++from pathlib import Path
++
++import pytest
++
++ROOT = Path(__file__).resolve().parents[2]
++
++
++def test_ga_status_has_no_unqualified_verified_claims() -> None:
++    doc = json.loads((ROOT / "docs/project-status.json").read_text())
++    assert doc["primary_platform"]["minimum_version"] == "15"
++    assert doc["primary_platform"]["status"] == "TARGET_UNQUALIFIED"
++    for cap in doc["capabilities"]:
++        assert cap["implementation"] == "PRESENT"
++        assert cap["status"] in {"NOT_WIRED", "WIRED_UNVERIFIED"}
++        assert cap["qualification"] == "NOT_RUN"
++        assert cap["evidence_tier"] is None
++
++
++def test_public_status_generation_rejects_missing_files_and_forged_qualification(tmp_path) -> None:
++    from scripts.generate_public_status import build_status
++
++    audit = json.loads((ROOT / "docs/capability-audit.json").read_text())
++    for changes in [
++        {"qualification": "VERIFIED", "evidence_tier": "NATIVE"},
++        {"wiring": "VERIFIED"},
++        {"modules": ["missing.py"]},
++        {"modules": ["../outside.py"]},
++    ]:
++        bad = copy.deepcopy(audit)
++        bad["capabilities"][0].update(changes)
++        with pytest.raises(ValueError):
++            build_status(bad, ROOT)
++
++    # A module merely existing must never upgrade wiring or qualification, nor be imported.
++    module = tmp_path / "module.py"
++    module.write_text("raise RuntimeError('must not be imported')")
++    audit["capabilities"] = [audit["capabilities"][0]]
++    audit["capabilities"][0].update(modules=["module.py"], wiring="NOT_WIRED")
++    cap = build_status(audit, tmp_path)["capabilities"][0]
++    assert cap["status"] == "NOT_WIRED"
++    assert cap["qualification"] == "NOT_RUN"
++
++
++def test_public_status_generated_files_are_current() -> None:
++    result = subprocess.run(
++        [sys.executable, str(ROOT / "scripts/generate_public_status.py"), "--check"],
++        cwd=ROOT,
++        capture_output=True,
++        text=True,
++        check=False,
++    )
++    assert result.returncode == 0, result.stdout + result.stderr
++
++
++@pytest.mark.parametrize("field", ["method", "entry_points", "limitations", "tasks"])
++@pytest.mark.parametrize("invalid", ["missing", "wrong_type", "empty"])
++def test_public_status_requires_audit_basis(field: str, invalid: str) -> None:
++    from scripts.generate_public_status import build_status
++
++    audit = json.loads((ROOT / "docs/capability-audit.json").read_text())
++    target = audit if field == "method" else audit["capabilities"][0]
++    if invalid == "missing":
++        del target[field]
++    else:
++        target[field] = (
++            123 if invalid == "wrong_type" else ([] if field in {"entry_points", "tasks"} else "")
++        )
++    with pytest.raises(ValueError, match="PUBLIC_STATUS_AUDIT_BASIS_REQUIRED"):
++        build_status(audit, ROOT)
+diff --git a/docs/evidence/ga-2026-11-06.md b/docs/evidence/ga-2026-11-06.md
+new file mode 100644
+index 0000000..f365e17
+--- /dev/null
++++ b/docs/evidence/ga-2026-11-06.md
+@@ -0,0 +1,63 @@
++# GA 本地实施证据：2026-11-06（A0–A4）
++
++本地 HEAD、origin/main 与 GitHub 实时 main 均核对为 `16aac6d449a8abceef7d2f9ea42467e91bcbe024`，与审阅基线相同。本批为该基线上的**未提交工作区改动**，不是该 commit 的发行资格证据；没有 candidate_id 或最终发行资产。机器为 macOS 15.7.2 / arm64，Python 3.12.12；复用 `/private/tmp/openbot-client-{cargo,rustup}` 内的 Rust 1.91.0。
++
++已阅读仓库 AGENTS/CLAUDE、范围/计划/组件规则，用户指定 GA 包的 README、02/03/04/06；05 历史原文不作为实施依据。逐卡核对了 OB-001/006/009/020/028/075/077/079/080/081/082/083 与相关 V1 卡的复用、验收及负向要求。没有新增运行时依赖、迁移或修改安全内核。
++
++| 任务 | 本批变化与证据边界 | 仍未满足的验收 |
++|---|---|---|
++| A0 / V1-074 / OB-028,075,077 | 非 macOS Keychain 探针 NOT_APPLICABLE；macOS 缺工具仍 FAIL；保留其他 WARN/FAIL。Rust fmt 修正；离线原生开发 test/build 通过 | 同一新候选 Linux/macOS 远端 CI 未运行；Linux 容器探针不代表原生产品资格；J2 其他健康探针仍需真实化 |
++| A2 / V1-006,065 / OB-006,020,028,081,083 | 先补 ADR-0004/客户端合同，再对齐 CLI/Rust/UI 公共枚举；KEEP_UNKNOWN CLI 无新证据可提交。API 验证过期 version、错误旧枚举、缺证据拒绝，CONSUMED 不变 | Rust/UI/API 的真实桌面操作往返仍待 H2；内部 provider probe 的 NOT_EXECUTED 值属于另一合同，未改；Rust 既有证据上限 8 与 schema 10 的差异留待 H2 |
++| A1 / V1-001,002,004,040,041 / OB-001,075,079,080 | ADR-0015；人工入口审计明确部分接线、模块和盲区；生成状态拆开 implementation/wiring/qualification/evidence_tier。缺维度/错误类型/虚构资格/缺模块反例拒绝；旧状态原文快照保留 | 无自动可达性或产品资格证明；当前生成器禁止 VERIFIED，最终候选证据提升由 L1 实施；浏览器真实接线与隔离未验收 |
++| A3 / V1-047 / OB-079,077 | npm test 原因确认为缺测试文件；新增实际 Node 静态合同测试，本地 CI 新增明确文件路径入口，缺文件退出 1 | CI 配置未推送、无新远端 run；静态测试不代表网站视觉/无障碍或线上验收 |
++| A4 / V1-046 / OB-001,079,080 | README 中英、AGENTS/CLAUDE、scope、V1 计划顶部加当前覆盖与历史说明；官网去除未经证实能力声明；保留所有旧原文和 OB/V1 编号 | GA 全部实现与最终文档跟做验收不在本批关闭 |
++
++生成器从人工审计文件读数据，核对仓库文件存在，不 import 或执行模块。部分接线只标 WIRED_UNVERIFIED，缺接线标 NOT_WIRED；所有资格 NOT_RUN。旧 `docs/history/project-status-16aac6d.json` 与 HEAD 原文摘要相同。macOS 15+ 是 GA **目标**，当前发行状态 NOT_QUALIFIED；AX/记忆/定时及其他平台为 GA 后。
++
++## 实际验证
++
++完整报告：[ga-a0-a4-review-fixed](../../evidence/ga/local-20261106/checks/ga-a0-a4-review-fixed/verification.json)。实际命令：
++
++```sh
++.venv/bin/python scripts/verify.py --phase M0 --output-dir evidence/ga/local-20261106/checks --run-id ga-a0-a4-review-fixed --timeout-seconds 180
++```
++
++结果：7/8 checks PASS；pytest **602 passed / 6 failed / 38 skipped**。lint、format、mypy、组件门禁、设计、组件设计、数据库设计通过。没有将全量报告标为通过。此前 `ga-a0-a4` 的 E501 失败保留，修复后新报告 lint PASS；没有覆盖旧日志。
++
++6 项失败均来自本轮开始前存在的未跟踪副本，未删除、改写、忽略或放宽断言：
++
++- `tests/contracts/local_api/test_client_control 2.py::test_client_run_start_trace_and_readonly_replay`：副本预期最后 RUN_FINISHED，当前实现追加 RUN_CLOSED（另一次并发收集也观察到副本父子事件预期差异）。
++- `tests/unit/test_feishu_live_gateway 2.py::test_receipt_only_after_durable_admission_and_never_sent_to_daemon`。
++- 同文件 `test_no_receipt_for_unpaired_or_rejected_events[reply0]`、`[reply1]`。
++- 同文件 `test_reaction_failure_is_best_effort_and_not_leaked`。
++- 同文件 `test_reaction_lifecycle_tracked_in_pending_and_removed_on_completion`。
++
++后五项副本仍按 3/4 参数调用当前 2 参数 forward_event。上述差异保留为工作区整体验证未通过的原因，不为其改写当前安全路径。38 skips 包括默认环境缺 SDK 与显式原生容器资格未启用；不能视作通过。
++
++相关 Python/API/CLI 回归 **25 passed**，状态审阅修复后的专项 **16 passed**（含 12 新反例，与全量有重叠，不能相加为独立测试数）。原生 Rust **5 passed**，fmt/test/build 均离线通过；Node 桌面 **8 passed**、官网 **3 passed**。命令/退出码和真实原始日志见 [补充报告](../../evidence/ga/local-20261106/supplemental/report.json)。补充报告在最终 12 项结构校验修复之前收集；修复后的完整结果以上述最终报告为准。
++
++另已执行与 SDK CI 同范围的合成测试 **76 passed**，无 SDK import skip；本项为本轮终端观测，未伪造原始日志文件：
++
++```sh
++PYTHONPATH=services/core/src:services/feishu_gateway/src .venv-m1/bin/python -m pytest -q -rs -W error::pytest.PytestUnhandledThreadExceptionWarning tests/integration/test_agent_runtime.py tests/integration/test_sdk_sse_transport.py tests/integration/test_v1_runtime_and_streaming.py tests/components/contracts
++```
++
++该测试仅 loopback fake provider，未请求用户提供的模型服务或飞书。没有使用、存储或外发本轮真实凭据。默认沙箱曾阻止 loopback/Docker socket；在授权测试环境重跑，没有修改安全断言。editable 子进程最初缺模块，按仓库说明显式设置 PYTHONPATH 后运行。
++
++Linux doctor 探针：[脚本](../../evidence/ga/local-20261106/linux-doctor-probe.py)、[实际输出](../../evidence/ga/local-20261106/linux-doctor.log)。使用本机既有固定摘要 Python 镜像，禁网、只读、无 capabilities、非 root、仅挂载 doctor.py；合成 profile 的权限与陈旧 PID 修复通过，Keychain NOT_APPLICABLE。catalog/assets 为空占位，**不是**容器后端、浏览器、资产资格或原生 Linux CLI 验收。
++
++```sh
++docker run --rm -i --pull=never --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=64 --memory=128m --cpus=1 --user=65534:65534 --tmpfs=/tmp:rw,nosuid,nodev,size=1g --mount=type=bind,src=/Users/Zhuanz/Documents/OpenBot/services/core/src/openbot/application/doctor.py,dst=/doctor.py,readonly python@sha256:848ba4413eb897e225159b8fc1b02094576cbae4aa73fc13142608ae2c8c0e32 python - < evidence/ga/local-20261106/linux-doctor-probe.py
++```
++
++首跑 64MB tmpfs 触发正确的 512MB 磁盘告警；只调整临时盘容量，不改阈值。
++
++## 审阅、diff 与下一批
++
++使用 requesting-code-review 技能分派一次只读独立审阅。没有 P0/P1；一项 P2（缺入口、任务和盲区信息仍可生成）已由 12 个失败反例验证并修复。没有再次分派复审；最终全量及专项验证承担修复检查。审阅沙箱内 loopback 失败未当作产品回归。
++
++保留 Rust 8/10 证据数量差异为 H2 后续项。J2 硬编码健康、BR 原生隔离、L1 最终发布证据、签名/公证及整个 GA 完整性不在本批关闭；这些保持未验证，不能由本地测试推定通过。A0/A2/A3 的完整 CI/桌面验收仍为 partial，A5 未收口。
++
++可审阅源代码补丁见 `evidence/ga/local-20261106/source-diff.patch`，同时可以运行 `git diff`；补丁包含显式新增源文件/文档，不含生成测试日志。13 个既有未跟踪副本保留。没有提交、推送、合并、发布、改远端设置或发送第三方消息。
++
++下一批按 DAG 为 **B1 可信启动/审批/恢复合同 → B2 随机持久身份 → B3 epoch/supervisor**；满足 A1/B2/B3 后优先 **BR-01 双模式原生隔离可行性**。签名账号、干净机器、完整真实服务和隔离资格未在本批探测；它们只阻塞对应验收，不停止独立本地任务。
+diff --git a/evidence/ga/local-20261106/linux-doctor-probe.py b/evidence/ga/local-20261106/linux-doctor-probe.py
+new file mode 100644
+index 0000000..3e8afa0
+--- /dev/null
++++ b/evidence/ga/local-20261106/linux-doctor-probe.py
+@@ -0,0 +1,40 @@
++"""Synthetic profile probe; run in the pinned, offline Linux container in batch.md."""
++
++import json
++import os
++import runpy
++import tempfile
++from pathlib import Path
++
++DoctorService = runpy.run_path("/doctor.py")["DoctorService"]
++with tempfile.TemporaryDirectory() as tmp:
++    root = Path(tmp)
++    for name in ("components/locks/mcp-catalog.json", "packaging/runtime-assets.json"):
++        path = root / name
++        path.parent.mkdir(parents=True, exist_ok=True)
++        path.write_text("{}")
++    profile = root / "profile"
++    profile.mkdir(mode=0o700)
++    token = profile / "owner_cli.token"
++    token.write_text("synthetic-doctor-token")
++    token.chmod(0o644)
++    stale = profile / "stale_daemon.pid"
++    stale.write_text("999999")
++    service = DoctorService(profile, repo_root=root)
++    before = service.run_diagnostics()
++    after = service.run_diagnostics(fix_safe=True)
++    assert before["status"] == "ATTENTION_REQUIRED", before
++    assert after["status"] == "PASS", after
++    probe = next(p for p in after["probes"] if p["probe_id"] == "macos_keychain")
++    assert probe["status"] == "NOT_APPLICABLE"
++    assert token.stat().st_mode & 0o077 == 0
++    assert not stale.exists()
++    print(json.dumps({
++        "platform": os.uname().sysname,
++        "arch": os.uname().machine,
++        "before": before["status"],
++        "after": after["status"],
++        "keychain": probe["status"],
++        "network": "none",
++        "scope": "synthetic profile only; catalog and runtime assets are placeholders",
++    }))

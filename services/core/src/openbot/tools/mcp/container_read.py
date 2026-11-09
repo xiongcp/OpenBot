@@ -3,6 +3,7 @@
 import hashlib
 import os
 import re
+import secrets
 import selectors
 import stat
 import subprocess
@@ -13,12 +14,21 @@ from typing import Any
 
 from openbot.contracts import canonicalize, strict_json
 from openbot.tools.executors.sandbox import ContainerOwnership
+from openbot.tools.mcp.container_executor import ContainerIntentLedger, DockerContainerReclaimer
 
 
 class ContainerReadTool:
     server_id = "openbot-demo-read"
 
-    def __init__(self, *, image: str, server: Path, server_sha256: str):
+    def __init__(
+        self,
+        *,
+        image: str,
+        server: Path,
+        server_sha256: str,
+        intent_ledger: ContainerIntentLedger | None = None,
+    ):
+        self._intents = intent_ledger
         if not re.fullmatch(r"python@sha256:[0-9a-f]{64}", image):
             raise PermissionError("MCP_PINNED_IMAGE_REQUIRED")
         if (
@@ -49,13 +59,24 @@ class ContainerReadTool:
         )
 
     def available(self) -> bool:
-        if not self.binary or self.socket is None:
+        if not self.binary or self.socket is None or self._intents is None:
             return False
         try:
             self._command(["image", "inspect", self.image], Path("/tmp"))
             return True
         except (PermissionError, OSError, subprocess.TimeoutExpired):
             return False
+
+    def recover_pending_containers(self) -> tuple[str, ...]:
+        if self._intents is None:
+            raise PermissionError("MCP_CONTAINER_INTENT_LEDGER_REQUIRED")
+        if not self._intents.pending_intents():
+            return ()
+        with tempfile.TemporaryDirectory(prefix="openbot-reap-", dir="/tmp") as tmp:
+            reclaimer = DockerContainerReclaimer(
+                command=lambda args: self._command(args, Path(tmp))
+            )
+            return self._intents.reclaim_pending(reclaimer)
 
     def _argv(self, args: list[str], home: Path) -> list[str]:
         if not self.binary or self.socket is None:
@@ -134,9 +155,16 @@ class ContainerReadTool:
             script.write_bytes(server_bytes)
             script.chmod(0o444)
             labels = [x for k, v in ownership.labels().items() for x in ("--label", k + "=" + v)]
+            assert self._intents is not None
+            container_name = "openbot_mcp_" + secrets.token_hex(16)
+            self._intents.record_intent(
+                container_name=container_name, ownership=ownership, tool_id=self.server_id
+            )
             args = [
                 "container",
                 "create",
+                "--name",
+                container_name,
                 "--interactive",
                 "--pull=never",
                 "--network=none",
@@ -237,15 +265,10 @@ class ContainerReadTool:
                         proc.wait(timeout=3)
                     if proc.stdout:
                         proc.stdout.close()
-                own = strict_json(self._command(["inspect", cid], root))[0]
-                if own["Config"]["Labels"] != ownership.labels():
-                    raise PermissionError("MCP_CLEANUP_OWNERSHIP_CHANGED")
-                if own["State"]["Running"]:
-                    self._command(["container", "stop", "--time", "2", cid], root)
-                self._command(["container", "wait", cid], root)
-                if strict_json(self._command(["inspect", cid], root))[0]["State"]["Running"]:
-                    raise PermissionError("MCP_CONTAINER_STILL_RUNNING")
-                self._command(["container", "rm", cid], root)
+                reclaimer = DockerContainerReclaimer(command=lambda args: self._command(args, root))
+                intent_info = self._intents.pending_intents()[container_name]
+                receipt = reclaimer.reclaim(container_name, intent_info)
+                self._intents.mark_reclaimed(container_name, receipt=receipt)
             assert result is not None
             return result | {
                 "container_id": cid,

@@ -1,5 +1,6 @@
 """Browser network, redirect, Service Worker, download, upload, and proxy policy (OB-058, BR-01)."""
 
+import base64
 import hashlib
 import http.client
 import http.server
@@ -9,6 +10,7 @@ import secrets
 import shutil
 import socket
 import socketserver
+import ssl
 import threading
 import time
 from dataclasses import dataclass
@@ -434,8 +436,16 @@ class _ThreadedProxyHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServ
 class BrowserLoopbackBoundaryProxy:
     """Outer loopback HTTP proxy enforcing destination, IP, and method policy for browser trees."""
 
-    def __init__(self, enforcer: BrowserNetworkPolicyEnforcer) -> None:
+    def __init__(
+        self, enforcer: BrowserNetworkPolicyEnforcer, *, tls_context: ssl.SSLContext | None = None
+    ) -> None:
         self._enforcer = enforcer
+        self._tls_context = tls_context or ssl.create_default_context()
+        if (
+            not self._tls_context.check_hostname
+            or self._tls_context.verify_mode != ssl.CERT_REQUIRED
+        ):
+            raise PermissionError("BROWSER_TLS_VERIFICATION_REQUIRED")
         self._server: _ThreadedProxyHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._port: int = 0
@@ -461,6 +471,77 @@ class BrowserLoopbackBoundaryProxy:
             "--enforce-webrtc-ip-permission-check",
             "--dns-over-https-mode=off",
         )
+
+    def forward_https_request(
+        self, *, url: str, method: str, headers: dict[str, str], body: bytes | None
+    ) -> dict[str, Any]:
+        """Forward one paused request, with DNS pinning and normal TLS verification.
+
+        Redirects return to Chromium and are intercepted as new requests. No opaque
+        tunnel is exposed to the browser or to uninstrumented targets.
+        """
+        parsed = urlsplit(url)
+        if parsed.scheme != "https" or parsed.username or parsed.password:
+            raise PermissionError("BROWSER_HTTPS_TARGET_INVALID")
+        checked = self._enforcer.check_request(
+            request_kind="outer_https", url=url, method=method, resolve_dns=False
+        )
+        host, port = str(checked["host"]), int(checked["port"])
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        loopback_allowed = (host, port) in self._enforcer.config.allowed_loopback_endpoints
+        if not infos or (
+            not loopback_allowed and any(_is_forbidden_ip(str(x[4][0])) for x in infos)
+        ):
+            raise PermissionError("BROWSER_HTTPS_DNS_BOUNDARY")
+        if body is not None and len(body) > MAX_BROWSER_DOWNLOAD_BYTES:
+            raise PermissionError("BROWSER_REQUEST_TOO_LARGE")
+        family, socktype, proto, _, address = infos[0]
+        raw = socket.socket(family, socktype, proto)
+        raw.settimeout(5.0)
+        conn = http.client.HTTPSConnection(host, port, context=self._tls_context, timeout=5.0)
+        try:
+            raw.connect(address)
+            conn.sock = self._tls_context.wrap_socket(raw, server_hostname=host)
+            clean_headers = {
+                k: v
+                for k, v in headers.items()
+                if k.lower()
+                not in {
+                    "host",
+                    "connection",
+                    "proxy-connection",
+                    "proxy-authorization",
+                    "transfer-encoding",
+                    "content-length",
+                    "upgrade",
+                }
+            }
+            clean_headers["Connection"] = "close"
+            path = parsed.path or "/"
+            if parsed.query:
+                path += "?" + parsed.query
+            conn.request(method, path, body=body, headers=clean_headers)
+            response = conn.getresponse()
+            payload = response.read(MAX_BROWSER_DOWNLOAD_BYTES + 1)
+            if len(payload) > MAX_BROWSER_DOWNLOAD_BYTES:
+                raise PermissionError("BROWSER_RESPONSE_TOO_LARGE")
+            if response.status == 101:
+                raise PermissionError("BROWSER_PROTOCOL_UPGRADE_FORBIDDEN")
+            response_headers = [
+                {"name": k, "value": v}
+                for k, v in response.getheaders()
+                if k.lower()
+                not in {"connection", "transfer-encoding", "content-length", "keep-alive"}
+            ]
+            response_headers.append({"name": "Content-Length", "value": str(len(payload))})
+            return {
+                "responseCode": response.status,
+                "responseHeaders": response_headers,
+                "body": base64.b64encode(payload).decode("ascii"),
+            }
+        finally:
+            conn.close()
+            raw.close()
 
     def start(self) -> int:
         if self._server is not None:

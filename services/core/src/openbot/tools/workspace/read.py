@@ -5,6 +5,7 @@ import os
 import stat
 import subprocess
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -234,10 +235,14 @@ class WorkspaceReadTools:
                     return collected
         return collected
 
-    def list_entries(self, subpath: str = ".") -> tuple[WorkspaceListEntry, ...]:
+    def list_entries(
+        self, subpath: str = ".", *, allow_path: Callable[[str], bool] | None = None
+    ) -> tuple[WorkspaceListEntry, ...]:
         files = self._iter_safe_relative_files(subpath)
         entries: list[WorkspaceListEntry] = []
         for rel in files:
+            if allow_path is not None and not allow_path(rel):
+                continue
             # Listing is a metadata read: content is neither drained nor hashed here.
             meta = self._guard.metadata(rel)
             entries.append(
@@ -296,7 +301,9 @@ class WorkspaceReadTools:
                 ) from exc
             raise
 
-    def search(self, pattern: str, *, subpath: str = ".") -> SearchResult:
+    def search(
+        self, pattern: str, *, subpath: str = ".", allow_path: Callable[[str], bool] | None = None
+    ) -> SearchResult:
         if not pattern:
             raise ValueError("Search pattern must be non-empty")
         start_ms = time.monotonic() * 1000
@@ -312,6 +319,8 @@ class WorkspaceReadTools:
                 truncated = True
                 reason = "TIMEOUT_EXCEEDED"
                 break
+            if allow_path is not None and not allow_path(rel):
+                continue
             try:
                 raw = self._guard.read_bytes(rel, self._limits.max_single_file_bytes)
             except (PermissionError, OSError):

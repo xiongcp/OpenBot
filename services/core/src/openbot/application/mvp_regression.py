@@ -1,6 +1,7 @@
 """M3 full MVP capability regression suite across providers, Feishu, ACI, browser, and MCP."""
 
 import asyncio
+import hashlib
 import importlib.util
 import time
 from dataclasses import dataclass
@@ -254,7 +255,7 @@ class MvpCapabilityRegressionSuite:
                 version="1.0.0",
                 source_uri="local://skills/mvp",
                 license="MIT",
-                sha256="b" * 64,
+                sha256=hashlib.sha256(b"# Read-only").hexdigest(),
                 required_capabilities=("workspace.read",),
                 instructions_markdown="# Read-only",
             )
