@@ -331,7 +331,7 @@ def test_native_browser_https_read_and_unapproved_write(tmp_path, tls_origin, mo
         pytest.skip("Native browser gate requires explicit installed-browser test environment")
     from openbot.tools.executors.browser import session as browser_session
 
-    url, context, requests = request.getfixturevalue("tls_origin")
+    url, context, requests = tls_origin
     proxy = _proxy(tmp_path, url, context)
     monkeypatch.setattr(
         browser_session,
@@ -358,9 +358,9 @@ def test_native_browser_https_read_and_unapproved_write(tmp_path, tls_origin, mo
             "Runtime.evaluate",
             {
                 "expression": (
-                "fetch(location.href,{method:'POST',body:'fixture'})"
-                ".then(()=> 'SENT').catch(()=> 'BLOCKED')"
-            ),
+                    "fetch(location.href,{method:'POST',body:'fixture'})"
+                    ".then(()=> 'SENT').catch(()=> 'BLOCKED')"
+                ),
                 "awaitPromise": True,
                 "returnByValue": True,
             },

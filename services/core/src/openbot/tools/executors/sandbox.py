@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import re
 import tarfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -297,7 +298,7 @@ class ContainerExecRunner:
     def __init__(
         self,
         *,
-        broker: ContainerSandboxBroker | None,
+        broker: ContainerSandboxBroker | Callable[[], ContainerSandboxBroker | None] | None,
         pinned_image: str = DEFAULT_EXEC_PINNED_IMAGE,
         host_home: Path | None = None,
     ) -> None:
@@ -307,8 +308,11 @@ class ContainerExecRunner:
         self.pinned_image = pinned_image
         self._host_home = host_home or Path("/Users/__openbot_nonexistent_home__")
 
+    def _resolve_broker(self) -> ContainerSandboxBroker | None:
+        return self._broker() if callable(self._broker) else self._broker
+
     def available(self) -> bool:
-        return self._broker is not None
+        return self._resolve_broker() is not None
 
     def preview_spec(self, argv: tuple[str, ...], *, workspace: Path) -> ExecRunPreviewSpec:
         validated = validate_exec_run_argv(argv)
@@ -333,18 +337,19 @@ class ContainerExecRunner:
     ) -> dict[str, Any]:
         del timeout_ms
         validated = validate_exec_run_argv(argv)
-        if self._broker is None:
+        broker = self._resolve_broker()
+        if broker is None:
             raise PermissionError("EXECUTION_BACKEND_UNAVAILABLE")
         out_dir = workspace.resolve() / ".openbot-out"
         out_dir.mkdir(parents=True, exist_ok=True)
-        cid, _ = self._broker.launch(
+        cid, _ = broker.launch(
             ownership=ownership,
             input_dir=workspace.resolve(),
             output_dir=out_dir,
             host_home=self._host_home,
             command=validated,
         )
-        exported, reclaimed = self._broker.stop_wait_export_and_remove(cid)
+        exported, reclaimed = broker.stop_wait_export_and_remove(cid)
         stdout_text = exported.get("stdout.txt", b"").decode("utf-8", "replace")
         return {
             "container_id": cid,
@@ -355,3 +360,126 @@ class ContainerExecRunner:
             "exported_files": sorted(exported.keys()),
             "cleanup_verified": bool(reclaimed),
         }
+
+
+class SubprocessDockerEngine:
+    """Production Docker CLI engine implementing DockerEnginePort."""
+
+    def __init__(self) -> None:
+        self._wait_confirmed: set[str] = set()
+
+    def create(self, name: str, labels: dict[str, str], argv: tuple[str, ...]) -> str:
+        import subprocess
+
+        del name, labels
+        docker_argv = ("docker", *argv)
+        res = subprocess.run(docker_argv, capture_output=True, text=True, timeout=15, check=False)
+        if res.returncode != 0 or not res.stdout.strip():
+            raise PermissionError("DOCKER_CREATE_FAILED")
+        return res.stdout.strip()
+
+    def start(self, cid: str) -> int:
+        import subprocess
+
+        res = subprocess.run(
+            ("docker", "container", "start", cid),
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        if res.returncode != 0:
+            raise PermissionError("DOCKER_START_FAILED")
+        return 0
+
+    def inspect(self, cid_or_name: str) -> dict[str, Any] | None:
+        import json
+        import subprocess
+
+        res = subprocess.run(
+            ("docker", "container", "inspect", cid_or_name),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if res.returncode != 0 or not res.stdout.strip():
+            return None
+        data = json.loads(res.stdout)
+        if not isinstance(data, list) or not data:
+            return None
+        item = data[0]
+        state = item.get("State") or {}
+        cfg = item.get("Config") or {}
+        return {
+            "Id": item.get("Id", cid_or_name),
+            "Running": bool(state.get("Running", False)),
+            "WaitConfirmed": cid_or_name in self._wait_confirmed,
+            "Labels": dict(cfg.get("Labels") or {}),
+        }
+
+    def stop(self, cid: str) -> None:
+        import subprocess
+
+        subprocess.run(
+            ("docker", "container", "stop", "-t", "2", cid),
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+
+    def wait(self, cid: str) -> int:
+        import subprocess
+
+        res = subprocess.run(
+            ("docker", "container", "wait", cid),
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        self._wait_confirmed.add(cid)
+        try:
+            return int(res.stdout.strip() or "0")
+        except ValueError:
+            return 1
+
+    def export_tar(self, cid: str) -> bytes:
+        import subprocess
+
+        res = subprocess.run(
+            ("docker", "cp", f"{cid}:/out/.", "-"),
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+        if res.returncode != 0:
+            raise PermissionError("DOCKER_EXPORT_FAILED")
+        return res.stdout
+
+    def remove(self, cid: str) -> None:
+        import subprocess
+
+        subprocess.run(
+            ("docker", "container", "rm", "-f", "-v", cid),
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+
+
+def build_default_sandbox_broker(
+    *,
+    profile_id: str,
+    pinned_image: str = DEFAULT_EXEC_PINNED_IMAGE,
+    container_engine_verified: bool,
+) -> ContainerSandboxBroker | None:
+    if not container_engine_verified:
+        return None
+    return ContainerSandboxBroker(
+        engine=SubprocessDockerEngine(),
+        backend_name="docker_cli",
+        backend_qualified=True,
+        profile_id=profile_id,
+        pinned_image=pinned_image,
+    )

@@ -379,6 +379,10 @@ class ClientRoutes:
                     return 200, self.feishu.heartbeat(body)
                 if method == "POST" and path == "/v1/feishu/callbacks":
                     return 200, self.feishu.callback(body, preview_fn=self.preview)
+                if method == "POST" and path == "/v1/feishu/outbox/claim":
+                    return 200, self.feishu.claim_outbox()
+                if method == "POST" and path == "/v1/feishu/outbox/complete":
+                    return 200, self.feishu.complete_outbox(body)
             else:
                 if scope != "owner_cli":
                     raise PermissionError("FEISHU_LOCAL_OWNER_REQUIRED")

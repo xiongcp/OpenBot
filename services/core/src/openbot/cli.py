@@ -805,8 +805,30 @@ def _serve_daemon_process(
     recovery = RecoveryService(writer, registry)
     cancellation = CancellationService(writer)
     artifacts = ArtifactStore(writer, profile_dir / "blobs")
+    from openbot.tools.mcp.container_executor import ContainerIntentLedger
+    from openbot.tools.mcp.container_read import ContainerReadTool
+
+    lock = json.loads((repo_root / "components/locks/mcp-demo.json").read_text())
+    intent_ledger_path = profile_dir / "container_intents.json"
+    if not already_initialized:
+        intent_ledger: ContainerIntentLedger | None = ContainerIntentLedger(
+            intent_ledger_path, create_if_missing=True
+        )
+    else:
+        try:
+            intent_ledger = ContainerIntentLedger(intent_ledger_path, create_if_missing=False)
+        except PermissionError:
+            intent_ledger = None
+    demo_tool = ContainerReadTool(
+        image=lock["image"],
+        server=repo_root / lock["server_path"],
+        server_sha256=lock["server_sha256"],
+        intent_ledger=intent_ledger,
+    )
     supervisor = ProcessSupervisorService(
-        runtime_epoch=effective_epoch, state_path=profile_dir / "execution_domain.json"
+        runtime_epoch=effective_epoch,
+        state_path=profile_dir / "execution_domain.json",
+        container_recovery=demo_tool.recover_pending_containers,
     )
     if already_initialized:
         writer.submit(
@@ -820,27 +842,74 @@ def _serve_daemon_process(
                 deadline_monotonic_ms=int(time.monotonic() * 1000) + 5000,
             )
         ).result(timeout=5)
+    else:
+        supervisor.initialize_fresh_domain()
 
     client_routes = None
     runtime = None
     if workspace_root is not None:
         from openbot.adapters.local_api.client_routes import ClientRoutes
-        from openbot.application.agent_runtime import AgentRuntime, admitted_tool_manifests
+        from openbot.application.agent_runtime import AgentRuntime
         from openbot.application.client_state import ClientState
         from openbot.application.feishu_ingress import FeishuIngress
         from openbot.application.runtime_factory import model_factory
         from openbot.observability.redaction import RedactionPipeline
+        from openbot.policy.egress import EgressGuard
         from openbot.policy.secrets.broker import MacOSKeychainCliBackend, SecretBroker
-        from openbot.tools.mcp.container_read import ContainerReadTool
+        from openbot.tools.executors.browser.session import (
+            BrowserProfileSessionManager,
+            ManagedDaemonBrowserToolAdapter,
+        )
+        from openbot.tools.executors.sandbox import (
+            ContainerExecRunner,
+            build_default_sandbox_broker,
+        )
+        from openbot.tools.mcp.container_executor import McpContainerExecutor
+        from openbot.tools.web.fetch import WebFetchTool, default_https_requester
 
-        secret_broker = SecretBroker(MacOSKeychainCliBackend())
+        secret_broker = SecretBroker(
+            MacOSKeychainCliBackend(service_name=f"com.openbot.secrets.{context.profile_id}")
+        )
         redactor = RedactionPipeline(registered_secrets=model_credentials or ())
-        state = ClientState(writer, context, redactor)
-        lock = json.loads((repo_root / "components/locks/mcp-demo.json").read_text())
-        tool = ContainerReadTool(
-            image=lock["image"],
-            server=repo_root / lock["server_path"],
-            server_sha256=lock["server_sha256"],
+        browser_profile_mgr = BrowserProfileSessionManager(
+            dedicated_root=profile_dir / "browser_profiles"
+        )
+        state = ClientState(
+            writer,
+            context,
+            redactor,
+            system_chrome_validator=lambda: bool(
+                browser_profile_mgr.discover_browser_binary("system_chrome")
+            ),
+        )
+        tool = demo_tool
+        exec_tool = ContainerExecRunner(
+            pinned_image=lock["image"],
+            broker=lambda: build_default_sandbox_broker(
+                profile_id=context.profile_id,
+                pinned_image=lock["image"],
+                container_engine_verified=demo_tool.available(),
+            ),
+        )
+        web_fetch_tool = WebFetchTool(
+            egress_guard=lambda: EgressGuard(
+                profile_network_mode=state.settings()["config"]["mode"],
+                profile_allowed_domains=frozenset(
+                    state.settings()["config"].get("browser_allowed_domains", [])
+                ),
+                workspace_allowed_domains=frozenset(
+                    state.settings()["config"].get("browser_allowed_domains", [])
+                ),
+            ),
+            http_requester=default_https_requester,
+        )
+        browser_tool = ManagedDaemonBrowserToolAdapter(
+            dedicated_root=profile_dir / "browser_profiles",
+            supervisor=supervisor,
+            config_provider=lambda: state.settings()["config"],
+        )
+        mcp_executor = (
+            McpContainerExecutor(intent_ledger=intent_ledger) if intent_ledger is not None else None
         )
         runtime = AgentRuntime(
             state=state,
@@ -852,12 +921,17 @@ def _serve_daemon_process(
             workspace=workspace_root,
             runtime_epoch=effective_epoch,
             tool=tool,
-            model_factory=model_factory(
-                model_credentials,
-                lambda: state.settings()["config"]["mode"],
-                lambda: admitted_tool_manifests(writer),
-                secret_broker=secret_broker,
-            ),
+            exec_tool=exec_tool,
+            web_fetch_tool=web_fetch_tool,
+            browser_tool=browser_tool,
+            mcp_executor=mcp_executor,
+            model_factory=None,
+        )
+        runtime.model_factory = model_factory(
+            model_credentials,
+            lambda: state.settings()["config"]["mode"],
+            runtime.load_executable_tool_manifests,
+            secret_broker=secret_broker,
         )
         if already_initialized:
             runtime.recover_and_resume()
@@ -976,3 +1050,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if out:
         print(out)
     return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

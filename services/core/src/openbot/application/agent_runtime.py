@@ -14,7 +14,11 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from openbot.application.client_state import ClientState
-from openbot.application.context_window import MAX_TOOL_RESULT_BYTES, compact_history
+from openbot.application.context_window import (
+    MAX_TOOL_RESULT_BYTES,
+    compact_history,
+    model_view_budget,
+)
 from openbot.application.dispatch import DispatchService
 from openbot.application.operations import OperationService, clock_now, task_record
 from openbot.application.resources import ResourceRequest
@@ -574,8 +578,12 @@ def published_tool_manifests(
     ) and config.get("mode") == "CONNECTED":
         allowed |= {"browser.open", "browser.act"}
     published = {n: m for n, m in admitted.items() if n in allowed}
-    if config["mcp_enabled"]:
-        published[DEMO_MANIFEST.name] = DEMO_MANIFEST
+    if config.get("mcp_enabled"):
+        if DEMO_MANIFEST.name in admitted or not admitted:
+            published[DEMO_MANIFEST.name] = DEMO_MANIFEST
+        for n, m in admitted.items():
+            if n.startswith("mcp."):
+                published[n] = m
     return published
 
 
@@ -630,6 +638,7 @@ class AgentRuntime:
         exec_tool: ExecToolPort | None = None,
         web_fetch_tool: WebFetchTool | None = None,
         browser_tool: Any | None = None,
+        mcp_executor: Any | None = None,
     ):
         self.state, self.tasks, self.operations = state, tasks, operations
         self.dispatcher, self.artifacts, self.registry = dispatcher, artifacts, registry
@@ -637,6 +646,7 @@ class AgentRuntime:
         self.model_factory, self.tool = model_factory, tool
         self.exec_tool, self.web_fetch_tool = exec_tool, web_fetch_tool
         self.browser_tool = browser_tool
+        self.mcp_executor = mcp_executor
         self._lock, self._closing = threading.Lock(), threading.Event()
         self._thread: threading.Thread | None = None
         self._active: str | None = None
@@ -673,6 +683,23 @@ class AgentRuntime:
                     *EXTENDED_GA_TOOL_SPECS,
                 )
             ],
+            *(
+                [
+                    {
+                        "name": spec.tool_id,
+                        "version": "1.0.0",
+                        "effect": "READ",
+                        "retry_class": "SAFE_READ",
+                        "input_schema": {
+                            "$schema": "https://json-schema.org/draft/2020-12/schema",
+                            **spec.input_schema,
+                        },
+                    }
+                    for spec in self.mcp_executor.tool_specs()
+                ]
+                if self.mcp_executor is not None and hasattr(self.mcp_executor, "tool_specs")
+                else ()
+            ),
         ]
         manifest = {
             "name": DEMO_MANIFEST.name,
@@ -705,6 +732,11 @@ class AgentRuntime:
                         (item["name"], item_digest, item_raw.decode(), now_ms),
                     )
             receipt = {"tool_id": DEMO_MANIFEST.name}
+            req_id = (
+                "agent-demo-register:mcp"
+                if self.mcp_executor is not None
+                else "agent-demo-register"
+            )
             self.state._event(
                 db,
                 aggregate="ToolAdmission",
@@ -713,23 +745,77 @@ class AgentRuntime:
                 kind="DEMO_TOOL_REGISTERED",
                 task_id=None,
                 receipt=receipt,
-                request_id="agent-demo-register",
+                request_id=req_id,
                 fingerprint=fingerprint,
                 event_id="evt_" + secrets.token_hex(16),
             )
             return canonicalize(receipt)
 
-        self.state._write("agent-demo-register", manifest, apply)
+        reg_req_id = (
+            "agent-demo-register:mcp" if self.mcp_executor is not None else "agent-demo-register"
+        )
+        self.state._write(reg_req_id, manifest, apply)
 
     def load_admitted_tool_manifests(self) -> dict[str, ToolManifest]:
         return admitted_tool_manifests(self.state.writer)
 
+    def load_executable_tool_manifests(self) -> dict[str, ToolManifest]:
+        """Return only admitted manifests whose runtime execution backend is wired and available."""
+        admitted = self.load_admitted_tool_manifests()
+        executable: dict[str, ToolManifest] = {}
+        for name, manifest in admitted.items():
+            if name in (
+                WORKSPACE_READ_TOOLS
+                | WORKSPACE_WRITE_TOOLS
+                | WORKSPACE_GIT_READ_TOOLS
+                | {"task.todo"}
+            ):
+                executable[name] = manifest
+            elif name == "exec.run":
+                if self.exec_tool is not None and (
+                    not hasattr(self.exec_tool, "available") or self.exec_tool.available()
+                ):
+                    executable[name] = manifest
+            elif name == "web.fetch":
+                if self.web_fetch_tool is not None and (
+                    not hasattr(self.web_fetch_tool, "available") or self.web_fetch_tool.available()
+                ):
+                    executable[name] = manifest
+            elif name in {"browser.open", "browser.act"}:
+                if self.browser_tool is not None and (
+                    not hasattr(self.browser_tool, "available") or self.browser_tool.available()
+                ):
+                    executable[name] = manifest
+            elif name == DEMO_MANIFEST.name:
+                if self.tool is not None and self.tool.available():
+                    executable[name] = manifest
+            elif name.startswith("mcp."):
+                if (
+                    self.mcp_executor is not None
+                    and self.mcp_executor.available()
+                    and name in self.mcp_executor.admitted_tools()
+                ):
+                    executable[name] = manifest
+        return executable
+
+    def _credentials_ready(self) -> bool:
+        if self.model_factory is None:
+            return False
+        checker = getattr(self.model_factory, "is_configured", None)
+        if callable(checker):
+            try:
+                return bool(checker(self.state.settings()["config"]))
+            except Exception:
+                return False
+        return True
+
     def health(self) -> dict[str, Any]:
+        creds_ready = self._credentials_ready()
         return {
-            "credentials_configured": self.model_factory is not None,
+            "credentials_configured": creds_ready,
             "active_task_id": self._active,
             "executor_available": bool(self.tool and self.tool.available()),
-            "model_transport": "configured" if self.model_factory else "credentials_required",
+            "model_transport": "configured" if creds_ready else "credentials_required",
             "cost": "unavailable",
             "gateway": "not_connected",
         }
@@ -871,7 +957,7 @@ class AgentRuntime:
         with self._lock:
             if self._closing.is_set():
                 raise RequestConflict("RUN_ALREADY_STARTED_OR_REQUIRES_RECONCILIATION")
-            if self.model_factory is None:
+            if not self._credentials_ready():
                 raise PermissionError("MODEL_CREDENTIALS_REQUIRED")
             cp = self._task_checkpoint(task_id)
             if (
@@ -1061,6 +1147,23 @@ class AgentRuntime:
 
         self.state._write(req, {"task_id": task_id, "suspended": suspended is not None}, apply)
 
+    def _compact_for_config(
+        self, history: list[Block], config: dict[str, Any] | None = None
+    ) -> tuple[Block, ...]:
+        from openbot.providers.openai_compatible import resolve_model_window_limits
+
+        cfg = config or {}
+        limits = resolve_model_window_limits(
+            str(cfg.get("model", "gpt-5.5")),
+            configured_context_window=cfg.get("context_window_tokens"),
+            configured_max_output=cfg.get("max_output_tokens"),
+        )
+        max_b, keep_p = model_view_budget(
+            context_window_tokens=limits.context_window_tokens,
+            max_output_tokens=limits.max_output_tokens,
+        )
+        return compact_history(history, max_bytes=max_b, keep_recent_pairs=keep_p)
+
     def _save_step_checkpoint(
         self,
         task_id: str,
@@ -1072,7 +1175,10 @@ class AgentRuntime:
         paused_reason: str | None = None,
     ) -> None:
         req = "agent-step-cp:" + task_id + ":" + str(step) + ":" + secrets.token_hex(12)
-        compacted = list(compact_history(history))
+        run_cfg = self.state.run(task_id).get("config")
+        compacted = list(
+            self._compact_for_config(history, run_cfg if isinstance(run_cfg, dict) else None)
+        )
         serialized_history = _serialize_history(compacted)
         serialized_bundles = [
             _serialize_bundle(b, self._patch_edits[bid])
@@ -2601,6 +2707,188 @@ class AgentRuntime:
         )
         return bounded_tool_text(safe, "artifact " + artifact.object_id)
 
+    def _mcp_catalog_tool_call(
+        self,
+        task_id: str,
+        call: ToolCall,
+        parsed_args: dict[str, Any],
+    ) -> str:
+        run = self._check(task_id, tool=False)
+        active = self.state.settings()["config"]
+        if (
+            not active.get("mcp_enabled")
+            or not run["config"].get("mcp_enabled")
+            or self.mcp_executor is None
+            or not self.mcp_executor.available()
+            or call.tool_name not in self.mcp_executor.admitted_tools()
+        ):
+            raise PermissionError("MCP_CAPABILITY_UNAVAILABLE")
+        pol = self._evaluate_workspace_policy(task_id, call.tool_name, "READ", "SAFE_READ", ".")
+        if pol.decision == "DENY":
+            raise PermissionError(pol.reason_code)
+        self.mcp_executor.validate_arguments(call.tool_name, parsed_args)
+        generation = self.state.writer.read(
+            lambda db: db.execute(
+                "SELECT generation FROM workspaces WHERE workspace_id=?",
+                (self.state.context.workspace_id,),
+            ).fetchone()[0]
+        )
+        proposed = strict_json(
+            self.operations.propose(
+                self.state.context,
+                task_id,
+                call.tool_name,
+                call.arguments,
+                {"workspace_generation": generation, "files": []},
+                "WORKSPACE",
+                {"kind": "LOCAL", "resource_ref": self.state.context.workspace_id},
+                "agent-propose:" + self._call_scope(task_id, call),
+                deadline(),
+                ttl_ms=self._approval_ttl_ms(),
+                authorization_kind="POLICY_ALLOW",
+            )
+        )
+        op = str(proposed["operation_id"])
+        spec = self.mcp_executor.spec_for(call.tool_name)
+        self._event(
+            task_id,
+            "TOOL_PROPOSED",
+            {
+                "tool": call.tool_name,
+                "operation_id": op,
+                "arguments_summary": canonicalize(parsed_args).decode("utf-8")[:160],
+                "server_id": spec.server_id,
+            },
+        )
+        self._event(
+            task_id,
+            "POLICY_ALLOWED",
+            {
+                "tool": call.tool_name,
+                "operation_id": op,
+                "policy_version": pol.policy_version,
+                "reason_code": pol.reason_code,
+            },
+        )
+        executor_id = f"mcp-catalog:{self.runtime_epoch}"
+        claimed = strict_json(
+            self.state.writer.submit(
+                self.dispatcher.claim(
+                    self.state.context,
+                    op,
+                    self.runtime_epoch,
+                    executor_id,
+                    [
+                        ResourceRequest(
+                            "WORKSPACE",
+                            self.state.context.workspace_id,
+                            expected_generation=generation,
+                        )
+                    ],
+                    30_000,
+                    "agent-claim:" + op,
+                    deadline(),
+                    workspace_root=self.workspace,
+                )
+            ).result(timeout=5)
+        )
+        attempt = str(claimed["attempt_id"])
+        fence = int(claimed["fencing_token"])
+        self._check(task_id, tool=False)
+        self.state.writer.submit(
+            self.dispatcher.begin_dispatch(
+                self.state.context,
+                op,
+                attempt,
+                self.runtime_epoch,
+                executor_id,
+                "agent-dispatch:" + attempt,
+                deadline(),
+                workspace_root=self.workspace,
+            )
+        ).result(timeout=5)
+        self._event(
+            task_id,
+            "TOOL_DISPATCHED",
+            {"operation_id": op, "attempt_id": attempt, "tool": call.tool_name},
+        )
+        ownership = ContainerOwnership(
+            profile_id=self.state.context.profile_id,
+            operation_id=op,
+            attempt_id=attempt,
+            runtime_epoch=self.runtime_epoch,
+        )
+        try:
+            mcp_res = dict(
+                self.mcp_executor.execute_tool(
+                    call.tool_name,
+                    parsed_args,
+                    ownership,
+                )
+            )
+            if isinstance(mcp_res.get("create_argv"), tuple):
+                mcp_res["create_argv"] = list(mcp_res["create_argv"])
+            safe = self._safe(canonicalize(mcp_res).decode("utf-8"))
+            artifact = self.artifacts.put(
+                self.state.context,
+                data=safe.encode(),
+                mime="text/plain; charset=utf-8",
+                classification="WORKSPACE",
+                scope_kind="OPERATION",
+                operation_id=op,
+                purpose="verified-mcp-read",
+                request_id="agent-mcp-artifact:" + op,
+                deadline_monotonic_ms=deadline(),
+            )
+            record_result(
+                self.state.writer,
+                self.state.context,
+                task_id=task_id,
+                operation_id=op,
+                attempt_id=attempt,
+                runtime_epoch=self.runtime_epoch,
+                artifact_id=artifact.object_id,
+                unknown=False,
+                fencing_token=fence,
+            )
+        except PermissionError:
+            record_result(
+                self.state.writer,
+                self.state.context,
+                task_id=task_id,
+                operation_id=op,
+                attempt_id=attempt,
+                runtime_epoch=self.runtime_epoch,
+                artifact_id=None,
+                unknown=False,
+                fencing_token=fence,
+            )
+            raise
+        except Exception:
+            record_result(
+                self.state.writer,
+                self.state.context,
+                task_id=task_id,
+                operation_id=op,
+                attempt_id=attempt,
+                runtime_epoch=self.runtime_epoch,
+                artifact_id=None,
+                unknown=True,
+                fencing_token=fence,
+            )
+            raise PermissionError("TOOL_OUTCOME_UNKNOWN") from None
+        self._event(
+            task_id,
+            "TOOL_RETURNED",
+            {
+                "operation_id": op,
+                "attempt_id": attempt,
+                "artifact_id": artifact.object_id,
+                "sha256": artifact.sha256,
+            },
+        )
+        return bounded_tool_text(safe, "artifact " + artifact.object_id)
+
     def _tool_call(
         self,
         task_id: str,
@@ -2644,6 +2932,12 @@ class AgentRuntime:
                 history=history,
                 remaining_calls=remaining_calls,
             )
+        if (
+            isinstance(parsed_args, dict)
+            and self.mcp_executor is not None
+            and call.tool_name in self.mcp_executor.admitted_tools()
+        ):
+            return self._mcp_catalog_tool_call(task_id, call, parsed_args)
         self._check(task_id, tool=True)
         if call.tool_name != DEMO_MANIFEST.name or strict_json(call.arguments) != {
             "path": "demo.txt"
@@ -2761,7 +3055,14 @@ class AgentRuntime:
         if call.tool_name == DEMO_MANIFEST.name and (call.tool_name, call.arguments) in prior_calls:
             raise PermissionError("REPEATED_COMPLETED_DEMO_READ")
         if call.tool_name not in (
-            WORKSPACE_READ_TOOLS | WORKSPACE_GIT_READ_TOOLS | {"web.fetch", "browser.open"}
+            WORKSPACE_READ_TOOLS
+            | WORKSPACE_GIT_READ_TOOLS
+            | {"web.fetch", "browser.open"}
+            | (
+                frozenset(self.mcp_executor.admitted_tools())
+                if self.mcp_executor is not None
+                else frozenset()
+            )
         ):
             return
         run_doc = self.state.run(task_id)
@@ -3095,7 +3396,7 @@ class AgentRuntime:
                     ModelRequest(
                         ref,
                         run["config"]["model"],
-                        compact_history(history),
+                        self._compact_for_config(history, run["config"]),
                         int(time.monotonic() * 1000) + MODEL_REQUEST_DEADLINE_MS,
                         # No extra floor: the provider reserves the full serialized
                         # history, tool schemas, framing and bounded output before HTTP.
@@ -3433,7 +3734,7 @@ class AgentRuntime:
         return None
 
     def _on_writer_commit(self, lane: str, request_id: str) -> None:
-        if self._closing.is_set() or request_id.startswith("agent-"):
+        if self._closing.is_set() or self.model_factory is None or request_id.startswith("agent-"):
             return
         if lane in ("approval", "state"):
             threading.Thread(
@@ -3441,7 +3742,7 @@ class AgentRuntime:
             ).start()
 
     def _resume_from_commit(self) -> None:
-        if self._closing.is_set():
+        if self._closing.is_set() or self.model_factory is None:
             return
         with self._lock:
             if self._active is not None:
@@ -4071,3 +4372,8 @@ class AgentRuntime:
         self.state.writer.remove_commit_listener(self._on_writer_commit)
         if self._thread:
             self._thread.join(timeout=45)
+        if self.browser_tool is not None and hasattr(self.browser_tool, "close"):
+            try:
+                self.browser_tool.close()
+            except Exception:
+                logging.getLogger(__name__).warning("BROWSER_TOOL_CLOSE_FAILED")

@@ -674,31 +674,30 @@ class BrowserLoopbackBoundaryProxy:
                     self.close_connection = True
 
             def do_CONNECT(self) -> None:
-                # HTTPS CONNECT cannot inspect inner HTTP methods without TLS termination;
-                # reject raw CONNECT unless target host is allowed AND method is verified via CDP.
+                # Raw TCP CONNECT cannot inspect inner HTTP methods/redirects; controlled HTTPS
+                # flows through CDP Fetch interception + forward_https_request instead.
                 host_port = self.path
                 host, _, port_str = host_port.partition(":")
-                fake_url = f"https://{host}:{port_str or '443'}/"
-                try:
-                    enforcer.check_request(
-                        request_kind="outer_proxy_connect",
-                        url=fake_url,
-                        method="CONNECT",
-                        resolve_dns=True,
-                    )
-                except PermissionError as exc:
-                    body = f"OPENBOT_CONNECT_BLOCKED: {exc}".encode()
-                    self.send_response(403)
-                    self.send_header("Content-Length", str(len(body)))
-                    self.send_header("Connection", "close")
-                    self.end_headers()
-                    self.wfile.write(body)
-                    self.close_connection = True
-                    return
+                port_num = int(port_str or "443")
+                fake_url = f"https://{host}:{port_num}/"
+                enforcer._record_audit(
+                    allowed=False,
+                    request_kind="outer_proxy_connect",
+                    method="CONNECT",
+                    url=fake_url,
+                    host=host.lower(),
+                    port=port_num,
+                    reason="RAW_TCP_CONNECT_TUNNEL_FORBIDDEN_USE_CDP_HTTPS_BOUNDARY",
+                )
+                body = (
+                    b"OPENBOT_CONNECT_BLOCKED: "
+                    b"RAW_TCP_CONNECT_TUNNEL_FORBIDDEN_USE_CDP_HTTPS_BOUNDARY"
+                )
                 self.send_response(403)
-                self.send_header("Content-Length", "0")
+                self.send_header("Content-Length", str(len(body)))
                 self.send_header("Connection", "close")
                 self.end_headers()
+                self.wfile.write(body)
                 self.close_connection = True
 
         self._server = _ThreadedProxyHTTPServer(("127.0.0.1", 0), _ProxyHandler)

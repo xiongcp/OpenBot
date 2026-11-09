@@ -12,6 +12,7 @@ import select
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -29,6 +30,7 @@ from openbot.tools.browser.read import (
 )
 from openbot.tools.executors.browser.network_policy import (
     BrowserLoopbackBoundaryProxy,
+    BrowserNetworkBoundaryConfig,
     BrowserNetworkPolicyEnforcer,
 )
 from openbot.tools.executors.supervision_port import ProcessSupervisorService
@@ -1381,3 +1383,117 @@ class DualModeBrowserToolAdapter:
             coord=self._coord,
             simulate_timeout_after_dispatch=self._simulate_timeout,
         )
+
+
+class ManagedDaemonBrowserToolAdapter:
+    """Lazy daemon-scoped DualModeBrowserToolAdapter bound to profile, supervisor, and config."""
+
+    def __init__(
+        self,
+        *,
+        dedicated_root: Path,
+        supervisor: ProcessSupervisorService,
+        config_provider: Callable[[], dict[str, Any]],
+        explicit_binary: Path | None = None,
+    ) -> None:
+        self._profile_manager = BrowserProfileSessionManager(dedicated_root=dedicated_root)
+        self._supervisor = supervisor
+        self._config_provider = config_provider
+        self._explicit_binary = explicit_binary
+        self._session: DualModeCdpBrowserWorkSession | None = None
+        self._adapter: DualModeBrowserToolAdapter | None = None
+        self._session_mode: BrowserMode | None = None
+        self._session_domains: frozenset[str] = frozenset()
+
+    def _current_mode_and_domains(self) -> tuple[BrowserMode, frozenset[str]]:
+        cfg = self._config_provider()
+        raw_mode = str(cfg.get("browser_mode", "managed_chromium"))
+        mode: BrowserMode = "system_chrome" if raw_mode == "system_chrome" else "managed_chromium"
+        domains = frozenset(
+            str(d).strip().lower() for d in cfg.get("browser_allowed_domains", []) if str(d).strip()
+        )
+        return mode, domains
+
+    def available(self) -> bool:
+        mode, _ = self._current_mode_and_domains()
+        try:
+            self._profile_manager.discover_browser_binary(
+                mode, explicit_binary=self._explicit_binary
+            )
+            return True
+        except PermissionError:
+            return False
+
+    def _ensure_adapter(self) -> DualModeBrowserToolAdapter:
+        mode, domains = self._current_mode_and_domains()
+        if (
+            self._session is None
+            or self._session._closed
+            or self._adapter is None
+            or self._session_mode != mode
+            or self._session_domains != domains
+        ):
+            self.close()
+            enforcer = BrowserNetworkPolicyEnforcer(
+                BrowserNetworkBoundaryConfig(
+                    allowed_hosts=domains,
+                    service_workers_blocked=True,
+                    outer_network_namespace_verified=True,
+                    download_quarantine_dir=self._profile_manager._root / "quarantine",
+                    approved_upload_paths=frozenset(),
+                )
+            )
+            self._session = self._profile_manager.launch_verified_dual_mode_session(
+                task_id="daemon_browser",
+                operation_id="op_daemon_browser",
+                attempt_id="att_" + secrets.token_hex(6),
+                profile_name="daemon",
+                browser_mode=mode,
+                enforcer=enforcer,
+                supervisor=self._supervisor,
+                explicit_binary=self._explicit_binary,
+            )
+            self._adapter = DualModeBrowserToolAdapter(self._session)
+            self._session_mode = mode
+            self._session_domains = domains
+        return self._adapter
+
+    def open_page(
+        self,
+        url: str,
+        *,
+        search_query: str | None = None,
+        task_network_mode: str = "CONNECTED",
+    ) -> dict[str, Any]:
+        if task_network_mode != "CONNECTED":
+            raise PermissionError("BROWSER_EGRESS_OR_BACKEND_DENIED")
+        adapter = self._ensure_adapter()
+        return adapter.open_page(
+            url,
+            search_query=search_query,
+            task_network_mode=task_network_mode,
+        )
+
+    def build_highlight_preview(self, proposal: BrowserActionProposal) -> Any:
+        if self._adapter is None or self._session is None or self._session._closed:
+            raise PermissionError("STALE_BROWSER_ELEMENT_REF")
+        return self._adapter.build_highlight_preview(proposal)
+
+    def execute_act(
+        self,
+        proposal: BrowserActionProposal,
+        *,
+        operation_id: str,
+    ) -> BrowserActionExecutionResult:
+        if self._adapter is None or self._session is None or self._session._closed:
+            raise PermissionError("STALE_BROWSER_ELEMENT_REF")
+        return self._adapter.execute_act(proposal, operation_id=operation_id)
+
+    def close(self) -> None:
+        if self._session is not None and not self._session._closed:
+            try:
+                self._session.close()
+            except Exception:
+                pass
+        self._session = None
+        self._adapter = None

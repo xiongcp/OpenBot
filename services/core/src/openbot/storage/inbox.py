@@ -63,6 +63,256 @@ def authorize(db: sqlite3.Connection, context: InboundContext) -> str:
     return str(profile[2])
 
 
+def _emit_feishu_projection_if_applicable(
+    db: sqlite3.Connection,
+    context: InboundContext,
+    receipt: dict[str, str | int],
+    now: int,
+    *,
+    operation_id: str | None = None,
+    approval_nonce: str | None = None,
+) -> None:
+    state_val = str(receipt.get("state", ""))
+    if state_val not in {
+        "WAITING_APPROVAL",
+        "SUCCEEDED",
+        "PARTIAL",
+        "FAILED",
+        "CANCELLED",
+        "PAUSED",
+        "RECONCILING",
+    }:
+        return
+    task_id = str(receipt["task_id"])
+    inbox_row = db.execute(
+        "SELECT source_scope FROM inbox WHERE task_id=? ORDER BY received_at ASC LIMIT 1",
+        (task_id,),
+    ).fetchone()
+    if not inbox_row or not inbox_row[0]:
+        return
+    try:
+        scope_doc = strict_json(str(inbox_row[0]))
+    except Exception:
+        return
+    if not isinstance(scope_doc, dict) or scope_doc.get("channel") != "feishu":
+        return
+    tenant_key = str(scope_doc.get("tenant") or "")
+    app_id = str(scope_doc.get("app") or "")
+    if not tenant_key or not app_id:
+        return
+    pair_row = db.execute(
+        "SELECT json_extract(e.payload_json,'$.receipt.chat_id'), "
+        "json_extract(e.payload_json,'$.receipt.open_id') "
+        "FROM events e WHERE e.event_type='FEISHU_PAIRED' AND e.actor_principal_id=? "
+        "AND json_extract(e.payload_json,'$.receipt.tenant_key')=? "
+        "AND json_extract(e.payload_json,'$.receipt.app_id')=? "
+        "ORDER BY e.seq DESC LIMIT 1",
+        (context.principal_id, tenant_key, app_id),
+    ).fetchone()
+    if not pair_row or not pair_row[0] or not pair_row[1]:
+        return
+    chat_id = str(pair_row[0])
+    open_id = str(pair_row[1])
+    rev = int(receipt["version"])
+    target_key = f"feishu:{chat_id}"
+    target_doc = {
+        "channel": "feishu",
+        "tenant_key": tenant_key,
+        "app_id": app_id,
+        "chat_id": chat_id,
+        "open_id": open_id,
+    }
+    from openbot.storage.outbox import enqueue_outbox_tx
+
+    try:
+        if state_val == "WAITING_APPROVAL" and operation_id and receipt.get("approval_id"):
+            approval_id = str(receipt["approval_id"])
+            op_row = db.execute(
+                "SELECT tool_id, proposal_canonical_json, data_class, binding_hash, "
+                "authorization_expires_at, canonical_args_json "
+                "FROM operations WHERE operation_id=?",
+                (operation_id,),
+            ).fetchone()
+            if not op_row:
+                return
+            tool_id = str(op_row[0])
+            prop_doc = strict_json(str(op_row[1]))
+            effect = (
+                str(prop_doc.get("effect", "LOCAL_WRITE"))
+                if isinstance(prop_doc, dict)
+                else "LOCAL_WRITE"
+            )
+            data_class = str(op_row[2])
+            binding_hash = str(receipt.get("binding_hash") or f"sha256:{op_row[3]}")
+            expires_at_ms = int(op_row[4])
+            raw_args = str(op_row[5] or "")
+            require_local = (
+                data_class in {"SENSITIVE", "SECRET"} or len(raw_args.encode("utf-8")) > 4096
+            )
+            if require_local:
+                card_json: dict[str, object] = {
+                    "config": {"wide_screen_mode": True},
+                    "header": {
+                        "title": {
+                            "tag": "plain_text",
+                            "content": f"Approval {approval_id} (REQUIRE_LOCAL)",
+                        },
+                        "template": "grey",
+                    },
+                    "elements": [
+                        {
+                            "tag": "div",
+                            "text": {
+                                "tag": "plain_text",
+                                "content": (
+                                    f"Task {task_id} / Tool {tool_id}: impact is {data_class} "
+                                    "or truncated. Review and approve via local CLI/Desktop."
+                                ),
+                            },
+                        }
+                    ],
+                }
+            else:
+                card_json = {
+                    "config": {"wide_screen_mode": True},
+                    "header": {
+                        "title": {
+                            "tag": "plain_text",
+                            "content": f"⚠️ OpenBot 审批请求: {tool_id} ({approval_id})",
+                        },
+                        "template": "orange",
+                    },
+                    "elements": [
+                        {
+                            "tag": "div",
+                            "text": {
+                                "tag": "plain_text",
+                                "content": f"Task {task_id} proposes {tool_id} ({operation_id})",
+                            },
+                        },
+                        {
+                            "tag": "action",
+                            "actions": [
+                                {
+                                    "tag": "button",
+                                    "text": {
+                                        "tag": "plain_text",
+                                        "content": "✅ 批准执行 (Approve)",
+                                    },
+                                    "type": "primary",
+                                    "value": {
+                                        "approval_id": approval_id,
+                                        "task_id": task_id,
+                                        "tool_name": tool_id,
+                                        "expected_version": 1,
+                                        "expected_binding_hash": binding_hash,
+                                        "decision": "APPROVE",
+                                        "nonce": approval_nonce or "",
+                                    },
+                                },
+                                {
+                                    "tag": "button",
+                                    "text": {
+                                        "tag": "plain_text",
+                                        "content": "❌ 拒绝执行 (Deny)",
+                                    },
+                                    "type": "danger",
+                                    "value": {
+                                        "approval_id": approval_id,
+                                        "task_id": task_id,
+                                        "tool_name": tool_id,
+                                        "expected_version": 1,
+                                        "expected_binding_hash": binding_hash,
+                                        "decision": "DENY",
+                                        "nonce": approval_nonce or "",
+                                    },
+                                },
+                            ],
+                        },
+                    ],
+                }
+            enqueue_outbox_tx(
+                db,
+                context,
+                task_id=task_id,
+                channel_account_id=None,
+                target_key=target_key,
+                target=target_doc,
+                semantic_key=f"approval:{approval_id}",
+                payload={
+                    "kind": "APPROVAL_CARD",
+                    "task_id": task_id,
+                    "operation_id": operation_id,
+                    "approval_id": approval_id,
+                    "approval_version": 1,
+                    "binding_hash": binding_hash,
+                    "nonce": "" if require_local else (approval_nonce or ""),
+                    "tool_name": tool_id,
+                    "effect": effect,
+                    "target_summary": f"{tool_id} ({operation_id})",
+                    "expires_at_ms": expires_at_ms,
+                    "require_local_review": require_local,
+                    "mode": "REQUIRE_LOCAL" if require_local else "REMOTE_INTERACTIVE",
+                    "remote_approve_enabled": not require_local,
+                    "card_json": card_json,
+                },
+                delivery_class="PROVIDER_IDEMPOTENT",
+                revision=1,
+                provider_idempotency_key=f"feishu_apr:{approval_id}:v1",
+                now_ms=now,
+            )
+            return
+
+        is_terminal = state_val in {"SUCCEEDED", "PARTIAL", "FAILED", "CANCELLED"}
+        kind = "RESULT_CARD" if is_terminal else "PROGRESS_CARD"
+        semantic_key = f"task_result:{task_id}" if is_terminal else f"task_progress:{task_id}"
+        delivery_class = "PROVIDER_IDEMPOTENT" if is_terminal else "UPSERT_REVISION"
+        summary_text = f"Task {task_id} is {state_val}."
+        card_json = {
+            "config": {"wide_screen_mode": True},
+            "header": {
+                "title": {
+                    "tag": "plain_text",
+                    "content": f"OpenBot Task {task_id}: {state_val}",
+                },
+                "template": "green" if state_val == "SUCCEEDED" else "orange",
+            },
+            "elements": [
+                {
+                    "tag": "div",
+                    "text": {"tag": "plain_text", "content": summary_text},
+                }
+            ],
+        }
+        enqueue_outbox_tx(
+            db,
+            context,
+            task_id=task_id,
+            channel_account_id=None,
+            target_key=target_key,
+            target=target_doc,
+            semantic_key=semantic_key,
+            payload={
+                "kind": kind,
+                "task_id": task_id,
+                "state": state_val,
+                "terminal": is_terminal,
+                "revision": rev,
+                "summary": summary_text,
+                "text": summary_text,
+                "card_json": card_json,
+            },
+            delivery_class=delivery_class,
+            revision=None,
+            provider_idempotency_key=(
+                f"feishu_res:{task_id}:{state_val}:r{rev}" if is_terminal else None
+            ),
+            now_ms=now,
+        )
+    except RequestConflict:
+        return
+
+
 def emit_state(
     db: sqlite3.Connection,
     context: InboundContext,
@@ -72,6 +322,8 @@ def emit_state(
     event_type: str,
     now: int,
     operation_id: str | None = None,
+    *,
+    approval_nonce: str | None = None,
 ) -> int:
     task_id = receipt["task_id"]
     payload = canonicalize(
@@ -111,6 +363,14 @@ def emit_state(
             now,
             now,
         ),
+    )
+    _emit_feishu_projection_if_applicable(
+        db,
+        context,
+        receipt,
+        now,
+        operation_id=operation_id,
+        approval_nonce=approval_nonce,
     )
     assert cursor.lastrowid is not None
     return cursor.lastrowid

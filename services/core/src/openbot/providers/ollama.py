@@ -140,18 +140,119 @@ class OllamaLocalProviderAdapter:
         *,
         attestation: LocalModelEndpointAttestation,
         transport: OllamaTransportPort,
+        budget: RequestBudget | None = None,
+        privacy_mode: Literal["LOCAL_MODEL", "OFFLINE", "CONNECTED"] = "LOCAL_MODEL",
+        manifests: dict[str, ToolManifest] | None = None,
+        sse_transport: Any | None = None,
     ) -> None:
         attestation.validate_local_authority()
         self._att = attestation
         self._transport = transport
+        self._budget = budget
+        self._privacy_mode: Literal["LOCAL_MODEL", "OFFLINE", "CONNECTED"] = privacy_mode
+        self._manifests = dict(manifests or {})
+        self._sse_transport = sse_transport
+        self._cancelled: set[str] = set()
+
+    def capabilities(self) -> frozenset[str]:
+        if self._att.supports_structured_tools:
+            return frozenset({"text_stream", "function_proposals"})
+        return frozenset({"text_stream"})
+
+    def breaker_health(self) -> dict[str, Any]:
+        return {"state": "CLOSED", "consecutive_failures": 0}
+
+    async def cancel(self, request_id: str) -> None:
+        self._cancelled.add(request_id)
+
+    async def close(self) -> None:
+        return None
+
+    async def _generate_request_async(self, request: ModelRequest) -> ModelResponse:
+        if request.request_id in self._cancelled:
+            raise PermissionError("LOCAL_REQUEST_CANCELLED")
+        if self._budget is None:
+            raise PermissionError("LOCAL_MODEL_BUDGET_REQUIRED")
+        if self._sse_transport is not None:
+            if request.model != self._att.model_id:
+                raise PermissionError("LOCAL_MODEL_ID_MISMATCH")
+            remaining_ms = request.deadline_monotonic_ms - int(time.monotonic() * 1000)
+            if remaining_ms <= 0:
+                raise PermissionError("LOCAL_REQUEST_DEADLINE_EXPIRED")
+            eg = EgressGuard(
+                profile_network_mode=self._privacy_mode,
+                profile_allowed_domains=frozenset(),
+                workspace_allowed_domains=frozenset(),
+            ).evaluate(
+                EgressRequest(
+                    surface="LOCAL_MODEL_RUNNER",
+                    task_network_mode="OFFLINE"
+                    if self._privacy_mode == "OFFLINE"
+                    else "LOCAL_MODEL",
+                    data_class="WORKSPACE",
+                    destination_url=self._att.endpoint_url,
+                    runner_attestation=LocalModelRunnerAttestation(
+                        model_id=self._att.model_id,
+                        model_source_verified=bool(self._att.local_weights_digest),
+                        cloud_routing_disabled=not self._att.cloud_relay_enabled,
+                        web_search_disabled=not self._att.web_search_plugin_enabled,
+                        egress_isolated_verified=self._att.runner_offline_egress_verified,
+                    ),
+                )
+            )
+            if eg.decision != "ALLOW":
+                raise PermissionError(f"LOCAL_EGRESS_DENIED: {eg.reason_code}")
+            self._budget.reserve(request.request_id, request.reserved_cost_units)
+            prompt_text = "\n".join(b.text for b in request.blocks if isinstance(b, Text))
+            try:
+                raw_chunks = await self._sse_transport.stream_chat(
+                    {
+                        "model": self._att.model_id,
+                        "messages": [{"role": "user", "content": prompt_text}],
+                        "stream": True,
+                    }
+                )
+            except Exception as exc:
+                self._budget.unknown(request.request_id)
+                raise PermissionError("LOCAL_RUNNER_FAILED_ZERO_CLOUD_FALLBACK") from exc
+            text_parts: list[str] = []
+            p_tok = 0
+            c_tok = 0
+            for chunk in raw_chunks:
+                for line in chunk.decode("utf-8", errors="replace").splitlines():
+                    if not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if not data_str or data_str == "[DONE]":
+                        continue
+                    doc = dict(json.loads(data_str))
+                    for ch in doc.get("choices", []):
+                        c_delta = dict(ch.get("delta", {})).get("content")
+                        if isinstance(c_delta, str) and c_delta:
+                            text_parts.append(c_delta)
+                    if isinstance(doc.get("usage"), dict):
+                        p_tok = int(doc["usage"].get("prompt_tokens", 0))
+                        c_tok = int(doc["usage"].get("completion_tokens", 0))
+            self._budget.settle(request.request_id, p_tok, c_tok)
+            blocks: list[Block] = [Text("".join(text_parts))] if text_parts else []
+            return ModelResponse(tuple(blocks), p_tok, c_tok, False)
+        return self.generate_model_response(
+            request,
+            budget=self._budget,
+            privacy_mode=self._privacy_mode,
+            manifests=self._manifests,
+        )
 
     def generate(
         self,
+        request: ModelRequest | None = None,
         *,
-        prompt: str,
-        require_tools: bool,
-        privacy_mode: Literal["LOCAL_MODEL", "OFFLINE", "CONNECTED"],
-    ) -> LocalGenerationResult:
+        prompt: str = "",
+        require_tools: bool = False,
+        privacy_mode: Literal["LOCAL_MODEL", "OFFLINE", "CONNECTED"] = "LOCAL_MODEL",
+    ) -> Any:
+        if request is not None:
+            return self._generate_request_async(request)
         del privacy_mode
         if require_tools and not self._att.supports_structured_tools:
             raise PermissionError("CAPABILITY_UNAVAILABLE_NO_TOOL_SUPPORT")
@@ -217,14 +318,24 @@ class OllamaLocalProviderAdapter:
             raise PermissionError(f"LOCAL_EGRESS_DENIED: {eg.reason_code}")
         budget.reserve(request.request_id, request.reserved_cost_units)
         prompt = "\n".join(b.text for b in request.blocks if isinstance(b, Text))
-        try:
-            resp = self._transport.post_chat(
+        chat_payload: dict[str, object] = {
+            "model": self._att.model_id,
+            "messages": [{"role": "user", "content": prompt}],
+            "stream": False,
+        }
+        if manifests and self._att.supports_structured_tools:
+            chat_payload["tools"] = [
                 {
-                    "model": self._att.model_id,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "stream": False,
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        "parameters": json.loads(m.input_schema.decode("utf-8")),
+                    },
                 }
-            )
+                for name, m in sorted(manifests.items())
+            ]
+        try:
+            resp = self._transport.post_chat(chat_payload)
         except Exception as exc:
             budget.unknown(request.request_id)
             raise PermissionError("LOCAL_RUNNER_FAILED_ZERO_CLOUD_FALLBACK") from exc

@@ -31,6 +31,62 @@ class AnthropicStreamTransportPort(Protocol):
     async def stream_messages(self, payload: dict[str, Any]) -> list[dict[str, Any]]: ...
 
 
+class AnthropicHttpsSSETransport:
+    """Bounded HTTPS SSE transport for Anthropic Messages API with zero auto-retries."""
+
+    sdk_max_retries: int = 0
+    trust_env: bool = False
+    follow_redirects: bool = False
+
+    def __init__(self, *, endpoint: str, api_key: str, timeout_seconds: float = 30.0) -> None:
+        self._endpoint = endpoint
+        self._api_key = api_key
+        self._timeout = timeout_seconds
+
+    async def stream_messages(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
+        import http.client
+        import json
+        from urllib.parse import urlsplit
+
+        parsed = urlsplit(self._endpoint)
+        if parsed.scheme == "https":
+            conn: http.client.HTTPConnection = http.client.HTTPSConnection(
+                parsed.hostname or "", parsed.port or 443, timeout=self._timeout
+            )
+        else:
+            conn = http.client.HTTPConnection(
+                parsed.hostname or "", parsed.port or 80, timeout=self._timeout
+            )
+        try:
+            path = parsed.path or "/v1/messages"
+            conn.request(
+                "POST",
+                path,
+                body=json.dumps(payload).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept": "text/event-stream",
+                    "x-api-key": self._api_key,
+                    "anthropic-version": "2023-06-01",
+                },
+            )
+            resp = conn.getresponse()
+            if 300 <= resp.status < 400:
+                raise ProviderFailure("Anthropic redirect forbidden")
+            if resp.status != 200:
+                raise ProviderFailure(f"Anthropic HTTP {resp.status}")
+            raw = resp.read(1_048_576).decode("utf-8")
+        finally:
+            conn.close()
+        events: list[dict[str, Any]] = []
+        for line in raw.splitlines():
+            if line.startswith("data:"):
+                data_str = line[5:].strip()
+                if data_str and data_str != "[DONE]":
+                    events.append(dict(strict_json(data_str)))
+        return events
+
+
 class AnthropicMessagesStreamingAdapter:
     """Anthropic Messages streaming adapter enforcing egress, compartment secrets, and budget."""
 

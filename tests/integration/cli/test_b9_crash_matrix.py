@@ -405,7 +405,7 @@ def test_b9_point3_crash_after_result_commit_before_step_checkpoint_folds_artifa
     rt_init.close()
 
     t_id = submit(local_api_env, "Crash right after record_result")
-    state.start_run(t_id, "b9-p3-start")
+    run_doc = state.start_run(t_id, "b9-p3-start")
     state.writer.submit(
         local_api_env[3].command(
             local_api_env[1],
@@ -428,7 +428,7 @@ def test_b9_point3_crash_after_result_commit_before_step_checkpoint_folds_artifa
             {"workspace_generation": 1, "files": []},
             "WORKSPACE",
             {"kind": "LOCAL", "resource_ref": local_api_env[1].workspace_id},
-            "b9-p3-propose",
+            f"agent-propose:{run_doc['run_id']}:c_read{t_id}",
             999_999_999_999,
             authorization_kind="POLICY_ALLOW",
         )

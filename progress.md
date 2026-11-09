@@ -137,7 +137,10 @@
 
 执行 agent 的外部 worktree 写入因自动审批系统额度不足被拒绝，未发生实现写入；改为允许的临时目录生成补丁，由 root 集成已授权仓库，不更改审批或隔离策略。
 
-其余修复和集成验证仍进行中，不代表 GA/真实外部服务资格。
+其余修复和集成验证已完成本地闭环：
+- R01–R16 全部 16 项确认问题均已按 TDD（RED→GREEN）完成本地修复，原审查复现探针（`evidence/reviews/ga-main-20261109/`）全部重跑确认旧漏洞行为消除。
+- 全量测试验证：`.venv` 全套 `690 passed, 40 skipped`；`.venv-m1` SDK/SSE/AgentRuntime/Daemon 接线套件 `76 passed`；双模式原生浏览器与 HTTPS 受控边界套件（`OPENBOT_RUN_NATIVE_BROWSER_TESTS=1`）`14 passed`；Node 桌面与官网测试 `15 passed`；`ruff format --check`、`ruff check`、`mypy`（125 源文件）、`generate_public_status.py --check`、`verify_components.py` 全部 PASS。
+- 严格遵守本轮边界：仅保留本地实现、测试与证据，未执行 `git commit`、`git push`、发布或外部服务调用，保留全部用户未跟踪副本。本地验证通过不冒充真实外部租户/三平台签名 GA 放行资格。
 
 ---
 ## 2026-11-06 GA 本地实施

@@ -336,8 +336,12 @@ class OutboxStore:
             )
             params: list[Any] = [now]
             if target_key is not None:
-                sql += "AND o.target_key=? "
-                params.append(target_key)
+                if target_key.endswith("*"):
+                    sql += "AND o.target_key LIKE ? "
+                    params.append(target_key[:-1] + "%")
+                else:
+                    sql += "AND o.target_key=? "
+                    params.append(target_key)
             sql += "ORDER BY o.not_before,o.created_at,o.revision LIMIT 1"
             row = db.execute(sql, tuple(params)).fetchone()
             if row is None:

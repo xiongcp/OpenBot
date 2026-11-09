@@ -11,7 +11,7 @@
 ### 2. GA 范围（macOS 15+ Apple Silicon）与延期边界说明
 - **GA 目标平台与运行时边界**：GA 仅支持 `macOS 15+ Apple Silicon (Darwin arm64)`；Python Runtime（Python 3.12、venv、锁定依赖与 daemon/gateway）由安装器在 `.app` 外独立安装管理；浏览器同时支持 `managed_chromium`（默认受管 Chromium + Playwright）与 `system_chrome`（系统 Chrome `>= 130`），均强制使用 OpenBot 专用 Profile，不读取个人 Chrome 登录态或 Cookie。
 - **授权与密钥策略**：策略允许且在工作区/域名白名单内的只读操作自动获准（`POLICY_ALLOW` 并写入审计账本）；写入、受控执行与可能产生副作用的浏览器动作逐操作人工审批（`APPROVAL`）。API Key 与飞书密钥仅通过设置页专用安全通道写入 macOS Keychain。
-- **外部 Beta 缺陷分级（`L4`）与 POST-GA 延期项**：外部 Beta 要求 `S0/S1` 未决缺陷清零；原生桌面 AX（`V1-079/080`）、可验证记忆（`V1-083`）、持久定时触发（`V1-084`）、运行内多写范围授权（`C4`）以及 Windows/Linux/Intel 平台均列为 **POST-GA**。
+- **外部 Beta 缺陷分级（`L4`）与 POST-GA / M4 延期项**：外部 Beta 要求 `S0/S1` 未决缺陷清零；原生桌面 AX（`V1-079/080`）、可验证记忆（`V1-083`）、持久定时触发（`V1-084`）、运行内多写范围授权（`C4`）以及 Windows/Linux/Intel 平台均列为 **POST-GA（M4）**。
 
 ---
 

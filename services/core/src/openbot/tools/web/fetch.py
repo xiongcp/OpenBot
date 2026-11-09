@@ -1,8 +1,10 @@
 """Controlled web.fetch tool with EgressGuard, DNS/IP validation, redirect re-check, and bounds."""
 
 import hashlib
+import http.client
 import ipaddress
 import socket
+import ssl
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -53,6 +55,39 @@ class WebFetchHttpResponse:
     body: bytes
 
 
+def default_https_requester(url: str, pinned_ip: str) -> WebFetchHttpResponse:
+    parsed = urlsplit(url)
+    host = (parsed.hostname or "").strip()
+    if parsed.scheme != "https" or not host:
+        raise PermissionError("WEB_FETCH_HTTPS_REQUIRED")
+    port = parsed.port or 443
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+    ctx = ssl.create_default_context()
+    raw_sock = socket.create_connection((pinned_ip, port), timeout=10.0)
+    tls_sock = ctx.wrap_socket(raw_sock, server_hostname=host)
+    conn = http.client.HTTPSConnection(host, port=port, timeout=10.0, context=ctx)
+    conn.sock = tls_sock
+    try:
+        conn.request(
+            "GET",
+            path,
+            headers={
+                "Host": host if parsed.port is None else f"{host}:{port}",
+                "User-Agent": "OpenBot-WebFetch/1.0",
+                "Accept": "text/plain, text/markdown, text/html, application/json",
+                "Connection": "close",
+            },
+        )
+        resp = conn.getresponse()
+        body = resp.read(MAX_WEB_FETCH_BYTES + 4096)
+        headers = {str(k): str(v) for k, v in resp.getheaders()}
+        return WebFetchHttpResponse(status_code=int(resp.status), headers=headers, body=body)
+    finally:
+        conn.close()
+
+
 @dataclass(frozen=True, slots=True)
 class WebFetchResult:
     final_url: str
@@ -85,7 +120,7 @@ class WebFetchTool:
     def __init__(
         self,
         *,
-        egress_guard: EgressGuard,
+        egress_guard: EgressGuard | Callable[[], EgressGuard],
         dns_resolver: Callable[[str], Sequence[str]] = default_dns_resolver,
         http_requester: Callable[[str, str], WebFetchHttpResponse] | None = None,
         max_bytes: int = MAX_WEB_FETCH_BYTES,
@@ -97,8 +132,14 @@ class WebFetchTool:
         self._max_bytes = max_bytes
         self._max_redirects = max_redirects
 
+    def available(self) -> bool:
+        return self._requester is not None
+
+    def _resolve_egress(self) -> EgressGuard:
+        return self._egress() if callable(self._egress) else self._egress
+
     def _validate_target(self, url: str, *, task_network_mode: str) -> str:
-        decision = self._egress.evaluate(
+        decision = self._resolve_egress().evaluate(
             EgressRequest(
                 surface="WEB_FETCH",
                 task_network_mode=task_network_mode,

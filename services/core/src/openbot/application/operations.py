@@ -393,6 +393,7 @@ class OperationService:
                 "OPERATION_PROPOSED",
                 now,
                 operation_id,
+                approval_nonce=nonce.decode("ascii"),
             )
             return canonicalize(receipt)
 

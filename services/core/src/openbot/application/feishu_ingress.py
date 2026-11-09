@@ -10,14 +10,18 @@ from typing import Any
 
 from openbot.application.agent_runtime import AgentRuntime
 from openbot.application.client_state import ClientState
+from openbot.application.outbox import GatewaySendResult, OutboxGatewayPort, OutboxService
 from openbot.contracts import canonicalize, strict_json
 from openbot.storage.inbox import Inbox
+from openbot.storage.outbox import OutboxStore
 from openbot.storage.writer import RequestConflict
 
 
 class FeishuIngress:
     def __init__(self, state: ClientState, inbox: Inbox, runtime: AgentRuntime):
         self.state, self.inbox, self.runtime = state, inbox, runtime
+        self._outbox_store = OutboxStore(self.state.writer)
+        self.outbox = OutboxService(self.state.writer, self._outbox_store)
         self._pending: dict[str, dict[str, Any]] = {}
         self._lock = threading.RLock()
         self._health: dict[str, Any] = {"stage": "NOT_CONNECTED", "at": 0.0}
@@ -125,7 +129,103 @@ class FeishuIngress:
                 return res
 
             finished = self.state.writer.read(query)
-        return {"status": "RECORDED", "finished": finished}
+        outbox_pending = self.state.writer.read(
+            lambda db: (
+                db.execute(
+                    "SELECT 1 FROM outbox WHERE target_key LIKE 'feishu:%' "
+                    "AND state='PENDING' LIMIT 1"
+                ).fetchone()
+                is not None
+            )
+        )
+        return {"status": "RECORDED", "finished": finished, "outbox_pending": outbox_pending}
+
+    def claim_outbox(self, *, limit: int = 8) -> dict[str, Any]:
+        records: list[dict[str, Any]] = []
+        deadline_ms = int(time.monotonic() * 1000) + 5000
+        for _ in range(max(1, min(limit, 32))):
+            claim = self._outbox_store.claim_due(
+                self.state.context,
+                runtime_epoch=self.runtime.runtime_epoch,
+                lease_ttl_ms=10_000,
+                target_key="feishu:*",
+                request_id="feishu-outbox-claim:" + secrets.token_hex(12),
+                deadline_monotonic_ms=deadline_ms,
+            )
+            if claim is None:
+                break
+            records.append(
+                {
+                    "outbox_id": claim.outbox_id,
+                    "task_id": claim.task_id,
+                    "target_key": claim.target_key,
+                    "target": claim.target,
+                    "semantic_key": claim.semantic_key,
+                    "revision": claim.revision,
+                    "payload": claim.payload,
+                    "delivery_class": claim.delivery_class,
+                    "provider_idempotency_key": claim.provider_idempotency_key,
+                    "attempt_count": claim.attempt_count,
+                    "version": claim.version,
+                    "lease_token": claim.lease_token,
+                }
+            )
+        return {"records": records}
+
+    def complete_outbox(self, raw: str | bytes) -> dict[str, Any]:
+        doc = strict_json(raw)
+        if not isinstance(doc, dict) or not {
+            "outbox_id",
+            "lease_token",
+            "expected_version",
+            "status",
+        } <= set(doc):
+            raise ValueError("FEISHU_OUTBOX_COMPLETE_INVALID")
+        status_str = str(doc["status"])
+        if status_str not in {"SENT", "RETRYABLE_ERROR", "PERMANENT_ERROR", "UNKNOWN"}:
+            raise ValueError("FEISHU_OUTBOX_COMPLETE_INVALID")
+        res = GatewaySendResult(
+            status=status_str,  # type: ignore[arg-type]
+            provider_message_id=(
+                str(doc["provider_message_id"]) if doc.get("provider_message_id") else None
+            ),
+            remote_revision=(
+                int(doc["remote_revision"]) if isinstance(doc.get("remote_revision"), int) else None
+            ),
+            retry_after_ms=(
+                int(doc["retry_after_ms"]) if isinstance(doc.get("retry_after_ms"), int) else None
+            ),
+            error_code=str(doc["error_code"]) if doc.get("error_code") else None,
+            exact_once_supported=bool(doc.get("exact_once_supported", False)),
+        )
+        cmd = self.outbox.complete_delivery(
+            self.state.context,
+            outbox_id=str(doc["outbox_id"]),
+            lease_token=str(doc["lease_token"]),
+            expected_version=int(doc["expected_version"]),
+            result=res,
+            request_id="feishu-outbox-complete:" + secrets.token_hex(12),
+            deadline_monotonic_ms=int(time.monotonic() * 1000) + 5000,
+        )
+        return dict(strict_json(self.state.writer.submit(cmd).result(timeout=5)))
+
+    def dispatch_outbox(
+        self, gateway: OutboxGatewayPort, *, limit: int = 8
+    ) -> list[dict[str, Any]]:
+        results: list[dict[str, Any]] = []
+        for _ in range(max(1, min(limit, 32))):
+            res = self.outbox.dispatch_next(
+                self.state.context,
+                runtime_epoch=self.runtime.runtime_epoch,
+                gateway=gateway,
+                target_key="feishu:*",
+                request_id="feishu-outbox-dispatch:" + secrets.token_hex(12),
+                deadline_monotonic_ms=int(time.monotonic() * 1000) + 5000,
+            )
+            if res is None:
+                break
+            results.append(res)
+        return results
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -407,14 +507,15 @@ class FeishuIngress:
                     )
                 )
             )
-            if (
-                decision == "APPROVE"
-                and decided.get("operation_state") == "READY"
-                and self.runtime.model_factory is not None
-                and self.runtime.health().get("active_task_id") != task_id
-            ):
+            if self.runtime.model_factory is not None:
                 try:
-                    self.runtime.start(task_id)
+                    if not self.runtime.resume_waiting_approvals():
+                        if (
+                            decision == "APPROVE"
+                            and decided.get("operation_state") == "READY"
+                            and self.runtime.health().get("active_task_id") != task_id
+                        ):
+                            self.runtime.start(task_id)
                 except Exception:
                     pass
             return decided

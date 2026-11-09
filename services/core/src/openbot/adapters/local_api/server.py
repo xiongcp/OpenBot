@@ -190,6 +190,8 @@ class LocalControlApiServer:
             "/v1/feishu/events",
             "/v1/feishu/health",
             "/v1/feishu/callbacks",
+            "/v1/feishu/outbox/claim",
+            "/v1/feishu/outbox/complete",
         }:
             return _json_resp(403, {"code": "GATEWAY_SCOPE_FORBIDDEN"})
 

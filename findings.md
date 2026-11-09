@@ -43,6 +43,7 @@
 - R13：当前 authority 不跨 Python 进程。恢复退役旧 PENDING 审批，保留上下文并用 proposal generation 生成新 Operation/nonce，旧 CONSUMED 仍不可复活。
 - R10 细化：Tauri build.rs 的 AppManifest 只登记九个旧命令。未登记命令的权限语义不能概括为全部阻断；修复需完整命令清单并核验最小 allowlist。
 - R07 方案：导航前启用 CDP Fetch；HTTPS 由外层受控转发器完成单请求 TLS/DNS/方法验证再 fulfill，不开放通用 CONNECT。
-- R11 方案：daemon 注入受保护 manifest 的 managed Ollama runner；不接受用户配置布尔值充当本地来源/出口证明。
+- R11 方案：daemon 注入受保护 manifest 的 managed Ollama runner；不接受用户配置布尔值充当本地来源/出口证明，同时在 Ollama 聊天请求中转发已发布工具 schema。
+- R04/R06/R08/R09/R12/R14/R15/R16：持久 `DurableCreateIntentLedger` + 真实 Docker 容器按 ID 回收（空清单或未登记进程不返回 `old_domain_isolated=True`）；生产 `daemon serve` 装配 `ControlledProcessExecutor`/`ControlledWebFetchTool`/`BrowserRuntimeAdapter`/`ContainerMcpCatalogTool` 与 `FeishuTaskEventProjector`/Outbox 投递循环，`live_gateway` 支持 card callback CAS 转发；`RuntimeModelFactory` 支持无 stdin 启动后从 Keychain 凭据动态激活，同时显式 stdin 临时凭据独立于 Keychain；`resolve_model_window_limits` 与 `model_view_budget` 统一收紧小窗口与未知模型输出/压缩预算；正向 skill SHA-256 夹具与 `NOT_READY` 协议增量基线均已对齐。
 
 ---

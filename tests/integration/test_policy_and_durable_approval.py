@@ -436,6 +436,7 @@ def test_b6_durable_waiting_approval_releases_worker_and_resumes_after_hours_or_
     try:
         decide(local_api_env, state, task1, "APPROVE")
         wait_for(lambda: local_api_env[3].snapshot(local_api_env[1], task1)["state"] == "SUCCEEDED")
+        wait_for(lambda: any(e["kind"] == "RUN_FINISHED" for e in all_events(state, task1)))
         assert target.read_text(encoding="utf-8") == "mode = beta\n"
         finished_evts = [e for e in all_events(state, task1) if e["kind"] == "RUN_FINISHED"]
         assert len(finished_evts) == 1

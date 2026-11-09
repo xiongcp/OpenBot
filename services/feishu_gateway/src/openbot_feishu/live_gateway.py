@@ -57,6 +57,39 @@ def normalize_message(payload: dict[str, Any]) -> dict[str, str] | None:
         return None
 
 
+def normalize_card_action(payload: dict[str, Any]) -> dict[str, Any] | None:
+    try:
+        header, event = payload["header"], payload["event"]
+        operator = event.get("operator") or {}
+        open_id = operator.get("open_id") or event.get("open_id")
+        action = event.get("action") or {}
+        raw_val = action.get("value")
+        val = dict(strict_json(raw_val)) if isinstance(raw_val, str) else dict(raw_val or {})
+        ctx = event.get("context") or {}
+        chat_id = ctx.get("open_chat_id") or event.get("open_chat_id") or val.get("chat_id")
+        expected_version = val.get("expected_version")
+        if type(expected_version) is not int or expected_version < 1:
+            return None
+        str_part = {
+            "event_id": header["event_id"],
+            "tenant_key": header["tenant_key"],
+            "app_id": header["app_id"],
+            "open_id": open_id,
+            "chat_id": chat_id,
+            "approval_id": val["approval_id"],
+            "expected_binding_hash": val["expected_binding_hash"],
+            "decision": val["decision"],
+            "nonce": val["nonce"],
+        }
+        if any(
+            type(v) is not str or not v.strip() or len(v) > 256 for v in str_part.values()
+        ) or str_part["decision"] not in {"APPROVE", "DENY"}:
+            return None
+        return {**str_part, "expected_version": expected_version}
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 class ConsumerLock:
     def __init__(self, profile: Path):
         self.path = profile / "feishu-consumer.lock"
@@ -162,6 +195,74 @@ class Reactor:
             "DELETE",
         )
 
+    def _ensure_token(self) -> str:
+        if time.monotonic() >= self._expires:
+            doc = self._post(
+                "/open-apis/auth/v3/tenant_access_token/internal",
+                {"app_id": self._app, "app_secret": self._secret},
+                "",
+                "POST",
+            )
+            if doc.get("code") != 0 or not doc.get("tenant_access_token"):
+                raise PermissionError("FEISHU_TOKEN_UNAVAILABLE")
+            self._token = str(doc["tenant_access_token"])
+            self._expires = time.monotonic() + max(60, int(doc.get("expire", 0)) - 120)
+        return self._token
+
+    def send_outbox_record(self, record: dict[str, Any]) -> dict[str, Any]:
+        from openbot.application.outbox import OutboxEnvelope
+
+        from openbot_feishu.outbound import (
+            FeishuOutboundGatewayAdapter,
+            FeishuTransportRequest,
+            FeishuTransportResponse,
+        )
+
+        def _transport(req: FeishuTransportRequest) -> FeishuTransportResponse:
+            token = self._ensure_token()
+            body: dict[str, Any] = {
+                "receive_id": req.receive_id,
+                "msg_type": req.msg_type,
+                "content": req.content_json,
+            }
+            if req.uuid:
+                body["uuid"] = req.uuid
+            doc = self._post(
+                f"/open-apis/im/v1/messages?receive_id_type={req.receive_id_type}",
+                body,
+                token,
+                "POST",
+            )
+            code = int(doc.get("code", -1))
+            msg_id = str((doc.get("data") or {}).get("message_id") or "") or None
+            return FeishuTransportResponse(code=code, message_id=msg_id)
+
+        adapter = FeishuOutboundGatewayAdapter(
+            transport=_transport,
+            redactor=RedactionPipeline(registered_secrets=(self._secret,)),
+        )
+        envelope = OutboxEnvelope(
+            outbox_id=str(record["outbox_id"]),
+            task_id=record.get("task_id"),
+            target_key=str(record["target_key"]),
+            target=dict(record.get("target") or {}),
+            semantic_key=str(record["semantic_key"]),
+            revision=int(record["revision"]),
+            payload=dict(record.get("payload") or {}),
+            payload_ref=None,
+            delivery_class=str(record["delivery_class"]),
+            provider_idempotency_key=record.get("provider_idempotency_key"),
+            attempt_count=int(record.get("attempt_count", 1)),
+            deadline_ms=None,
+        )
+        res = adapter.send(envelope)
+        return {
+            "outbox_id": str(record["outbox_id"]),
+            "lease_token": str(record["lease_token"]),
+            "expected_version": int(record["version"]),
+            **res.to_payload(),
+        }
+
 
 @dataclass(frozen=True)
 class DurableEvent:
@@ -197,6 +298,24 @@ def forward_event(session: CliApiSession, line: bytes) -> DurableEvent:
     ):
         raise ConnectionError("FEISHU_INGRESS_REJECTED")
     return DurableEvent(event_id, receipt["task_id"], message_id)
+
+
+def forward_callback(session: CliApiSession, line: bytes) -> dict[str, Any]:
+    doc = dict(strict_json(line))
+    event_id = doc.get("event_id")
+    if not isinstance(event_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", event_id):
+        raise ValueError("FEISHU_CALLBACK_INVALID")
+    response = session.call("POST", "/v1/feishu/callbacks", body=doc)
+    if response.status_code != 200:
+        raise ConnectionError("FEISHU_CALLBACK_REJECTED")
+    receipt = response.json()
+    if (
+        not isinstance(receipt, dict)
+        or not isinstance(receipt.get("approval_id"), str)
+        or receipt.get("approval_status") not in {"APPROVED", "DENIED"}
+    ):
+        raise ConnectionError("FEISHU_CALLBACK_REJECTED")
+    return receipt
 
 
 class _Presentation:
@@ -353,6 +472,40 @@ class _CallbackProtocol:
             self._callbacks.release()
         raise RuntimeError("FEISHU_DURABLE_ADMISSION_REQUIRED")
 
+    def receive_callback(self, callback_doc: dict[str, Any]) -> None:
+        deadline = time.monotonic() + 7
+        if not self._callbacks.acquire(timeout=max(0, deadline - time.monotonic())):
+            raise RuntimeError("FEISHU_DURABLE_ADMISSION_REQUIRED")
+        try:
+            callback_id = secrets.token_hex(16)
+            frame = {"type": "callback", "callback_id": callback_id, "callback": callback_doc}
+            self.emit((json.dumps(frame, ensure_ascii=True) + "\n").encode(), deadline)
+            expected = {
+                "type": "ack",
+                "event_id": callback_doc["event_id"],
+                "callback_id": callback_id,
+            }
+            while time.monotonic() < deadline:
+                if b"\n" in self._buffer:
+                    line, self._buffer = self._buffer.split(b"\n", 1)
+                    if strict_json(line) == expected:
+                        return
+                    continue
+                if len(self._buffer) >= 512:
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not select.select([self._input], [], [], remaining)[0]:
+                    break
+                chunk = os.read(self._input, 512 - len(self._buffer))
+                if not chunk:
+                    break
+                self._buffer += chunk
+        except (OSError, ValueError, TimeoutError):
+            raise RuntimeError("FEISHU_DURABLE_ADMISSION_REQUIRED") from None
+        finally:
+            self._callbacks.release()
+        raise RuntimeError("FEISHU_DURABLE_ADMISSION_REQUIRED")
+
 
 def _allowed(session: CliApiSession, app_id: str) -> bool:
     response = session.call("GET", "/v1/feishu/config")
@@ -410,7 +563,20 @@ def supervise(
                     try:
                         resp = session.call("POST", "/v1/feishu/health", body=body)
                         if resp.status_code == 200:
-                            presentation.finish(dict(resp.json().get("finished", {})))
+                            resp_doc = dict(resp.json())
+                            presentation.finish(dict(resp_doc.get("finished", {})))
+                            if resp_doc.get("outbox_pending") and hasattr(
+                                presentation._reactor, "send_outbox_record"
+                            ):
+                                claim_resp = session.call(
+                                    "POST", "/v1/feishu/outbox/claim", body={}
+                                )
+                                if claim_resp.status_code == 200:
+                                    for rec in claim_resp.json().get("records", []):
+                                        comp = presentation._reactor.send_outbox_record(rec)
+                                        session.call(
+                                            "POST", "/v1/feishu/outbox/complete", body=comp
+                                        )
                     except Exception:
                         print("FEISHU_HEALTH_UNAVAILABLE", flush=True)
                     last_heartbeat = time.monotonic()
@@ -430,28 +596,44 @@ def supervise(
                     raise ConnectionError("FEISHU_TRANSPORT_FAILED")
                 else:
                     report = dict(strict_json(frame))
-                    callback_id, event_doc = report.get("callback_id"), report.get("event")
-                    if (
-                        report.get("type") != "event"
-                        or not isinstance(callback_id, str)
-                        or not re.fullmatch(r"[0-9a-f]{32}", callback_id)
-                        or not isinstance(event_doc, dict)
+                    callback_id = report.get("callback_id")
+                    frame_type = report.get("type")
+                    if not isinstance(callback_id, str) or not re.fullmatch(
+                        r"[0-9a-f]{32}", callback_id
                     ):
                         raise ValueError("FEISHU_CONSUMER_FRAME_INVALID")
-                    durable = forward_event(session, canonicalize(event_doc))
-                    protocol.emit(
-                        canonicalize(
-                            {
-                                "type": "ack",
-                                "event_id": durable.event_id,
-                                "callback_id": callback_id,
-                            }
+                    if frame_type == "event" and isinstance(report.get("event"), dict):
+                        durable = forward_event(session, canonicalize(report["event"]))
+                        protocol.emit(
+                            canonicalize(
+                                {
+                                    "type": "ack",
+                                    "event_id": durable.event_id,
+                                    "callback_id": callback_id,
+                                }
+                            )
+                            + b"\n",
+                            time.monotonic() + 1,
                         )
-                        + b"\n",
-                        time.monotonic() + 1,
-                    )
-                    presentation.acknowledge(durable.task_id, durable.message_id)
-                    print("FEISHU_EVENT_PERSISTED", flush=True)
+                        presentation.acknowledge(durable.task_id, durable.message_id)
+                        print("FEISHU_EVENT_PERSISTED", flush=True)
+                    elif frame_type == "callback" and isinstance(report.get("callback"), dict):
+                        cb_doc = report["callback"]
+                        forward_callback(session, canonicalize(cb_doc))
+                        protocol.emit(
+                            canonicalize(
+                                {
+                                    "type": "ack",
+                                    "event_id": str(cb_doc["event_id"]),
+                                    "callback_id": callback_id,
+                                }
+                            )
+                            + b"\n",
+                            time.monotonic() + 1,
+                        )
+                        print("FEISHU_CALLBACK_PERSISTED", flush=True)
+                    else:
+                        raise ValueError("FEISHU_CONSUMER_FRAME_INVALID")
         finally:
             presentation.close()
             if child.poll() is None:
@@ -508,14 +690,19 @@ def _worker() -> None:
             # The callback completes only after the guardian confirms a durable Inbox receipt.
             protocol.receive(result)
 
+    def receive_card_action(data: Any) -> Any:
+        result = normalize_card_action(json.loads(lark.JSON.marshal(data)))
+        if result:
+            protocol.receive_callback(result)
+        return None
+
     def marker(frame: bytes) -> None:
         protocol.emit(frame)
 
-    handler = (
-        lark.EventDispatcherHandler.builder("", "")
-        .register_p2_im_message_receive_v1(receive)
-        .build()
-    )
+    builder = lark.EventDispatcherHandler.builder("", "").register_p2_im_message_receive_v1(receive)
+    if hasattr(builder, "register_p2_card_action_trigger"):
+        builder = builder.register_p2_card_action_trigger(receive_card_action)
+    handler = builder.build()
     client = lark.ws.Client(app_id, app_secret, event_handler=handler, auto_reconnect=False)
     connect = client._connect
 

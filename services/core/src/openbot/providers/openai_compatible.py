@@ -84,6 +84,12 @@ MODEL_WINDOW_LIMITS: dict[str, ModelWindowLimits] = {
         max_output_tokens=16_384,
         known_model=True,
     ),
+    "gpt-4o-mini": ModelWindowLimits(
+        model="gpt-4o-mini",
+        context_window_tokens=128_000,
+        max_output_tokens=16_384,
+        known_model=True,
+    ),
     "gpt-4.1": ModelWindowLimits(
         model="gpt-4.1",
         context_window_tokens=128_000,
@@ -255,11 +261,7 @@ class OpenAICompatibleAdapter:
             or context_window_tokens is not None
             or max_output_tokens is not None
         )
-        self._max_completion_tokens = (
-            self._window_limits.max_output_tokens
-            if (self._enforce_window or model in MODEL_WINDOW_LIMITS)
-            else MAX_COMPLETION_TOKENS
-        )
+        self._max_completion_tokens = self._window_limits.max_output_tokens
         self._cancelled: set[str] = set()
         self._inflight: dict[str, asyncio.Task[Any]] = {}
         self._closed = False
@@ -375,16 +377,27 @@ class OpenAICompatibleAdapter:
         payload = self._build_payload(request)
         # Match SDK/httpx JSON serialization, including all history and complete tool schemas.
         # This offline byte bound plus framing/output margins is not exact billed usage.
+        serialized_payload = json.dumps(
+            payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+        )
         estimate = OfflineVocabularyEstimator().estimate(
             request.model,
-            json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False),
+            serialized_payload,
             tool_count=len(payload.get("tools", [])),
             completion_reserve_tokens=payload["max_completion_tokens"],
         )
         reserved_units = max(request.reserved_cost_units, estimate.conservative_reserved_tokens)
-        if reserved_units > self._window_limits.context_window_tokens:
+        framing_tokens = 16 + max(0, len(payload.get("tools", []))) * 32
+        prompt_window_tokens = (
+            max(1, (len(serialized_payload.encode("utf-8")) + 3) // 4) + framing_tokens
+        )
+        window_tokens_needed = max(
+            request.reserved_cost_units,
+            prompt_window_tokens + int(payload["max_completion_tokens"]),
+        )
+        if window_tokens_needed > self._window_limits.context_window_tokens:
             raise ProviderFailure(
-                f"MODEL_CONTEXT_WINDOW_EXCEEDED: reserved={reserved_units} > "
+                f"MODEL_CONTEXT_WINDOW_EXCEEDED: reserved={window_tokens_needed} > "
                 f"window={self._window_limits.context_window_tokens}"
             )
 

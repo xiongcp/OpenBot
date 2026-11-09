@@ -88,6 +88,22 @@ def verify_call_result_pairing(blocks: Sequence[Block]) -> None:
         raise PermissionError("TRAILING_UNPAIRED_TOOL_CALL_IN_HISTORY")
 
 
+def model_view_budget(
+    *,
+    context_window_tokens: int,
+    max_output_tokens: int,
+    schema_overhead_bytes: int = 16_384,
+) -> tuple[int, int]:
+    """Derive (max_bytes, keep_recent_pairs) consistently from the model window."""
+    available_prompt_tokens = max(512, int(context_window_tokens) - int(max_output_tokens))
+    max_bytes = max(
+        4_096,
+        min(MODEL_VIEW_BYTES, available_prompt_tokens * 4 - max(0, int(schema_overhead_bytes))),
+    )
+    keep_pairs = min(KEEP_RECENT_PAIRS, max(1, max_bytes // MAX_TOOL_RESULT_BYTES))
+    return max_bytes, keep_pairs
+
+
 def compact_history(
     history: Sequence[Block],
     *,

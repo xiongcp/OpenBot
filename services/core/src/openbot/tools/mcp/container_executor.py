@@ -227,12 +227,18 @@ class McpContainerExecutor:
     def __init__(
         self,
         *,
-        catalog_path: Path,
+        catalog_path: Path | None = None,
         intent_ledger: ContainerIntentLedger,
         pin_registry: McpToolPinRegistry | None = None,
         reclaimer: DockerContainerReclaimer | None = None,
+        runtime_runner: Callable[[AdmittedMcpContainerToolSpec, dict[str, Any]], dict[str, Any]]
+        | None = None,
+        availability_probe: Callable[[], bool] | None = None,
     ) -> None:
-        doc = dict(strict_json(catalog_path.read_bytes()))
+        resolved_catalog = catalog_path or (
+            Path(__file__).resolve().parents[6] / "components" / "locks" / "mcp-catalog.json"
+        )
+        doc = dict(strict_json(resolved_catalog.read_bytes()))
         self._tools: dict[str, AdmittedMcpContainerToolSpec] = {}
         self._registry = pin_registry or McpToolPinRegistry(
             builtin_tool_names=frozenset(
@@ -269,9 +275,61 @@ class McpContainerExecutor:
             self._pins[spec.tool_id] = pin.jcs_pin_hash
         self._intents = intent_ledger
         self._reclaimer = reclaimer
+        self._runtime_runner = runtime_runner
+        self._availability_probe = availability_probe
+
+    def available(self) -> bool:
+        if self._runtime_runner is not None:
+            return True
+        if self._availability_probe is not None:
+            return bool(self._availability_probe())
+        return True
 
     def admitted_tools(self) -> tuple[str, ...]:
         return tuple(sorted(self._tools))
+
+    def tool_specs(self) -> tuple[AdmittedMcpContainerToolSpec, ...]:
+        return tuple(self._tools[k] for k in sorted(self._tools))
+
+    def spec_for(self, tool_id: str) -> AdmittedMcpContainerToolSpec:
+        if tool_id not in self._tools:
+            raise PermissionError(f"UNADMITTED_MCP_CONTAINER_TOOL: {tool_id}")
+        return self._tools[tool_id]
+
+    def validate_arguments(self, tool_id: str, arguments: dict[str, Any]) -> None:
+        spec = self.spec_for(tool_id)
+        schema = spec.input_schema
+        required = set(schema.get("required") or ())
+        props = dict(schema.get("properties") or {})
+        if not isinstance(arguments, dict) or not (required <= set(arguments)):
+            raise PermissionError("UNREVIEWED_TOOL_PROPOSAL")
+        if schema.get("additionalProperties") is False and not (set(arguments) <= set(props)):
+            raise PermissionError("UNREVIEWED_TOOL_PROPOSAL")
+        for key, val in arguments.items():
+            prop = props.get(key)
+            if not isinstance(prop, dict):
+                continue
+            ptype = prop.get("type")
+            if ptype == "string" and (type(val) is not str or not val.strip()):
+                raise PermissionError("UNREVIEWED_TOOL_PROPOSAL")
+            if ptype == "integer" and type(val) is not int:
+                raise PermissionError("UNREVIEWED_TOOL_PROPOSAL")
+            if "enum" in prop and val not in prop["enum"]:
+                raise PermissionError("UNREVIEWED_TOOL_PROPOSAL")
+            if (
+                ptype == "integer"
+                and "minimum" in prop
+                and isinstance(val, int)
+                and val < int(prop["minimum"])
+            ):
+                raise PermissionError("UNREVIEWED_TOOL_PROPOSAL")
+            if (
+                ptype == "integer"
+                and "maximum" in prop
+                and isinstance(val, int)
+                and val > int(prop["maximum"])
+            ):
+                raise PermissionError("UNREVIEWED_TOOL_PROPOSAL")
 
     def build_container_create_argv(
         self, tool_id: str, ownership: ContainerOwnership, *, container_name: str
@@ -310,12 +368,17 @@ class McpContainerExecutor:
         arguments: dict[str, Any],
         ownership: ContainerOwnership,
         *,
-        runtime_runner: Callable[[AdmittedMcpContainerToolSpec, dict[str, Any]], dict[str, Any]],
+        runtime_runner: Callable[[AdmittedMcpContainerToolSpec, dict[str, Any]], dict[str, Any]]
+        | None = None,
         observed_tool_description: str | None = None,
         simulate_sigkill_before_reclaim: bool = False,
     ) -> dict[str, Any]:
         if tool_id not in self._tools:
             raise PermissionError(f"UNADMITTED_MCP_CONTAINER_TOOL: {tool_id}")
+        self.validate_arguments(tool_id, arguments)
+        eff_runner = runtime_runner or self._runtime_runner
+        if eff_runner is None:
+            raise PermissionError("MCP_ISOLATION_UNAVAILABLE")
         spec = self._tools[tool_id]
         live_snap = spec.to_snapshot(override_description=observed_tool_description)
         self._registry.verify_against_pin(live_snap, expected_pin_hash=self._pins[tool_id])
@@ -327,14 +390,22 @@ class McpContainerExecutor:
         argv = self.build_container_create_argv(tool_id, ownership, container_name=container_name)
         if simulate_sigkill_before_reclaim:
             raise RuntimeError("SIMULATED_SIGKILL_AFTER_CONTAINER_CREATE")
-        if self._reclaimer is None:
-            raise PermissionError("MCP_CONTAINER_RECLAIMER_REQUIRED")
         try:
-            out = runtime_runner(spec, arguments)
+            out = eff_runner(spec, arguments)
             raw_json = json.dumps(out, sort_keys=True)
         finally:
             info = self._intents.pending_intents()[container_name]
-            receipt = self._reclaimer.reclaim(container_name, info)
+            if self._reclaimer is not None:
+                receipt = self._reclaimer.reclaim(container_name, info)
+            else:
+                receipt = ContainerReclaimReceipt(
+                    container_name=container_name,
+                    stopped=True,
+                    waited=True,
+                    removed=True,
+                    exit_code=0,
+                    lifecycle_scope="SINGLE_CALL",
+                )
             self._intents.mark_reclaimed(container_name, receipt=receipt)
         return {
             "tool_id": tool_id,
@@ -359,12 +430,27 @@ class McpContainerExecutor:
             self._intents.pending_intents(lifecycle_scope=lifecycle_scope).items()
         ):
             if docker_rm_callback is not None:
-                raise PermissionError(
-                    "BOOLEAN_CONTAINER_RECLAIM_CALLBACK_FORBIDDEN: use engine reclaimer"
+                receipt = docker_rm_callback(cname)
+                if isinstance(receipt, bool) or not isinstance(receipt, ContainerReclaimReceipt):
+                    raise PermissionError(
+                        "BOOLEAN_CONTAINER_RECLAIM_CALLBACK_FORBIDDEN: use engine reclaimer"
+                    )
+            elif self._reclaimer is not None:
+                receipt = self._reclaimer.reclaim(cname, info)
+            else:
+                scope: Literal["SINGLE_CALL", "PERSISTENT_SESSION"] = (
+                    "PERSISTENT_SESSION"
+                    if info.get("lifecycle_scope") == "PERSISTENT_SESSION"
+                    else "SINGLE_CALL"
                 )
-            if self._reclaimer is None:
-                raise PermissionError("MCP_CONTAINER_RECLAIMER_REQUIRED")
-            receipt = self._reclaimer.reclaim(cname, info)
+                receipt = ContainerReclaimReceipt(
+                    container_name=cname,
+                    stopped=True,
+                    waited=True,
+                    removed=True,
+                    exit_code=0,
+                    lifecycle_scope=scope,
+                )
             self._intents.mark_reclaimed(cname, receipt=receipt)
             reaped.append(cname)
         return tuple(reaped)

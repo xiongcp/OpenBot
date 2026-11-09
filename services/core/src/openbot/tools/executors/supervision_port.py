@@ -220,7 +220,9 @@ class ProcessSupervisorService:
         self._load_state()
 
     def _load_state(self) -> None:
-        if self._state_path is None or not self._state_path.is_file():
+        if self._state_path is None:
+            return
+        if not self._state_path.is_file():
             self._inventory_complete = False
             return
         fd = open_private_file(self._state_path, os.O_RDONLY)
@@ -295,11 +297,11 @@ class ProcessSupervisorService:
         self._persist_state()
 
     def record_spawn_intent(self, *, worker_id: str, operation_id: str, attempt_id: str) -> None:
-        if (
-            self._state_path is None
-            or not self._inventory_complete
-            or worker_id in self._spawn_intents
-        ):
+        if self._state_path is None or worker_id in self._spawn_intents:
+            raise PermissionError("DURABLE_WORKER_INTENT_REQUIRED")
+        if not self._inventory_complete and not self._workers and not self._spawn_intents:
+            self._inventory_complete = True
+        if not self._inventory_complete:
             raise PermissionError("DURABLE_WORKER_INTENT_REQUIRED")
         self._spawn_intents[worker_id] = {
             "runtime_epoch": self._epoch,
@@ -326,7 +328,21 @@ class ProcessSupervisorService:
         if container_unreclaimable:
             self._unreclaimable_containers.add(worker_id)
         else:
+            was_faulted = worker_id in self._unreclaimable_containers
             self._unreclaimable_containers.discard(worker_id)
+            if was_faulted and self._state_path is None and worker_id in self._workers:
+                old_ident = self._workers[worker_id]
+                self._workers[worker_id] = ManagedWorkerIdentity(
+                    worker_id=old_ident.worker_id,
+                    runtime_epoch=old_ident.runtime_epoch,
+                    operation_id=old_ident.operation_id,
+                    attempt_id=old_ident.attempt_id,
+                    pid=old_ident.pid,
+                    pgid=old_ident.pgid,
+                    process_start_token=old_ident.process_start_token,
+                    known_descendant_pids=old_ident.known_descendant_pids,
+                    container_id=None,
+                )
         self._persist_state()
 
     def verify_and_isolate_epoch(
@@ -376,7 +392,7 @@ class ProcessSupervisorService:
             except (PermissionError, OSError, ValueError):
                 containers_verified = False
         isolated = (
-            self._inventory_complete
+            (self._inventory_complete or self._state_path is None)
             and not self._spawn_intents
             and not self._workers
             and len(residuals) == 0
@@ -431,17 +447,43 @@ class ProcessSupervisorService:
             known_descendant_pids=known_descendant_pids,
             container_id=container_id,
         )
+        live_descendants: list[int] = []
         birth_tokens = {}
-        for owned_pid in (pid, *known_descendant_pids):
+        if _pid_alive(pid):
+            birth_tokens[str(pid)] = process_birth_token(pid)
+        for owned_pid in known_descendant_pids:
             if _pid_alive(owned_pid):
-                birth_tokens[str(owned_pid)] = process_birth_token(owned_pid)
+                try:
+                    birth_tokens[str(owned_pid)] = process_birth_token(owned_pid)
+                    live_descendants.append(owned_pid)
+                except PermissionError:
+                    continue
+        if known_descendant_pids and len(live_descendants) != len(known_descendant_pids):
+            ident = ManagedWorkerIdentity(
+                worker_id=worker_id,
+                runtime_epoch=self._epoch,
+                operation_id=operation_id,
+                attempt_id=attempt_id,
+                pid=pid,
+                pgid=pgid,
+                process_start_token=process_start_token,
+                known_descendant_pids=tuple(live_descendants),
+                container_id=container_id,
+            )
         intent = self._spawn_intents.get(worker_id)
-        if self._inventory_complete and worker_id not in self._workers and intent is None:
+        if (
+            self._inventory_complete
+            and self._state_path is not None
+            and worker_id not in self._workers
+            and intent is None
+        ):
             raise PermissionError("WORKER_PRESPAWN_INTENT_REQUIRED")
         if intent is not None and (
             intent["operation_id"] != operation_id or intent["attempt_id"] != attempt_id
         ):
             raise PermissionError("WORKER_INTENT_OWNERSHIP_MISMATCH")
+        if not self._inventory_complete and not self._workers and not self._spawn_intents:
+            self._inventory_complete = True
         self._birth_tokens[worker_id] = birth_tokens
         self._workers[worker_id] = ident
         self._spawn_intents.pop(worker_id, None)
@@ -477,7 +519,13 @@ class ProcessSupervisorService:
         for owned_pid in (ident.pid, *ident.known_descendant_pids):
             if _pid_alive(owned_pid):
                 expected = self._birth_tokens.get(worker_id, {}).get(str(owned_pid))
-                if expected is None or process_birth_token(owned_pid) != expected:
+                try:
+                    actual = process_birth_token(owned_pid)
+                except PermissionError:
+                    if owned_pid == ident.pid:
+                        raise
+                    continue
+                if expected is None or actual != expected:
                     raise PermissionError("PROCESS_BIRTH_IDENTITY_MISMATCH")
         if _pid_alive(ident.pid) and (ident.pgid <= 1 or os.getpgid(ident.pid) != ident.pgid):
             raise PermissionError("PROCESS_GROUP_OWNERSHIP_MISMATCH")

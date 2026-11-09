@@ -183,7 +183,9 @@ class ClientState:
     def settings(self) -> dict[str, Any]:
         return self.writer.read(self._settings)
 
-    def _validate_config(self, config: Any) -> dict[str, Any]:
+    def _validate_config(
+        self, config: Any, *, current_config: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         required = {
             "locale",
             "model",
@@ -207,6 +209,10 @@ class ClientState:
         } | _TOOL_SWITCHES
         if not isinstance(config, dict) or not (required <= set(config) <= (required | optional)):
             raise ContractError("CLIENT_CONFIG_FIELDS_INVALID")
+        if current_config is not None:
+            config = {
+                k: v for k, v in {**current_config, **config}.items() if k in (required | optional)
+            }
         approval_ttl = config.get("approval_ttl_minutes", DEFAULT_APPROVAL_TTL_MINUTES)
         raw_rules = config.get("policy_rules", [])
         browser_mode = config.get("browser_mode", DEFAULT_BROWSER_MODE)
@@ -354,8 +360,8 @@ class ClientState:
             raise ContractError("CLIENT_PREVIEW_FIELDS_INVALID")
         if type(doc["expected_revision"]) is not int or doc["expected_revision"] < 0:
             raise ContractError("CLIENT_REVISION_INVALID")
-        candidate = self._validate_config(doc["config"])
         current = self.settings()
+        candidate = self._validate_config(doc["config"], current_config=current["config"])
         if current["revision"] != doc["expected_revision"]:
             raise RequestConflict("CLIENT_REVISION_CONFLICT")
         normalized_doc = {"expected_revision": doc["expected_revision"], "config": candidate}
@@ -456,11 +462,12 @@ class ClientState:
         fields = {"expected_revision", "config", "preview_hash", "changes", "activation", "confirm"}
         if not isinstance(doc, dict) or set(doc) != fields or doc["confirm"] is not True:
             raise ContractError("CLIENT_APPLY_CONFIRM_REQUIRED")
-        candidate = self._validate_config(doc["config"])
+        self._validate_config(doc["config"])
         req = "client-config:" + request_id
 
         def apply(db: sqlite3.Connection, fingerprint: str) -> bytes:
             current = self._settings(db)
+            candidate = self._validate_config(doc["config"], current_config=current["config"])
             binding = {
                 "profile_id": self.context.profile_id,
                 "expected_revision": doc["expected_revision"],
